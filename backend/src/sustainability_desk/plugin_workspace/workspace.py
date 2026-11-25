@@ -10,7 +10,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterator, Literal, Sequence
-from uuid import UUID, uuid4
+from uuid import UUID, uuid4, uuid5
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -36,6 +36,7 @@ from sustainability_desk.plugin_workspace._section_edits import (
     ParagraphEdit,
     prepare_section_edits,
 )
+from sustainability_desk.plugin_workspace.review import BoardReview
 
 _REPORT_FILE = "report.json"
 _LOCK_FILE = "report.lock"
@@ -61,6 +62,7 @@ class SourceReference(BaseModel):
 
     relative_path: str
     sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    selection_id: UUID | None = None
 
     @field_validator("relative_path")
     @classmethod
@@ -68,6 +70,10 @@ class SourceReference(BaseModel):
         """Require a canonical path inside the selected project directory."""
         source_parts(value)
         return value
+
+    def evidence_source_id(self, report_id: UUID) -> UUID:
+        """Identify one attachment, even when the same path is selected again later."""
+        return self.selection_id or uuid5(report_id, self.relative_path)
 
 
 class SectionCommit(BaseModel):
@@ -84,7 +90,8 @@ class SectionCommit(BaseModel):
 class _Snapshot(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    format_version: Literal[1]
+    format_version: Literal[2]
+    report_id: UUID
     revision: UUID
     knowledge_package_id: str = Field(pattern=r"^[a-z0-9_]+$")
     sources: tuple[SourceReference, ...]
@@ -92,6 +99,7 @@ class _Snapshot(BaseModel):
     last_section_key: str | None = None
     # A null digest records an edit made before this workspace accepted any Agent baseline.
     agent_baselines: dict[str, str | None] = Field(default_factory=dict)
+    board_review: BoardReview = Field(default_factory=BoardReview)
 
     @field_validator("sources")
     @classmethod
@@ -107,12 +115,14 @@ class _Snapshot(BaseModel):
 class WorkspaceReport:
     """The saved revision, its structured projection and its resume point."""
 
+    report_id: UUID
     revision: UUID
     report: Report
     state: StoredReportStateV4
     sources: tuple[SourceReference, ...]
     last_section_key: str | None
     edited_block_ids: frozenset[str]
+    board_review: BoardReview
 
 
 def _block_fingerprint(block: StoredGeneratedBlock) -> str:
@@ -129,6 +139,7 @@ def _project(snapshot: _Snapshot) -> WorkspaceReport:
     )
     stored_blocks = state.generatedBlocks
     return WorkspaceReport(
+        report_id=snapshot.report_id,
         revision=snapshot.revision,
         report=report,
         state=state,
@@ -140,6 +151,7 @@ def _project(snapshot: _Snapshot) -> WorkspaceReport:
             if block_id in stored_blocks
             and _block_fingerprint(stored_blocks[block_id]) != digest
         ),
+        board_review=snapshot.board_review,
     )
 
 
@@ -201,6 +213,7 @@ class ReportWorkspace:
         *,
         package: KnowledgePackage,
         selected_paths: Sequence[str] = (),
+        report_id: UUID | None = None,
     ) -> WorkspaceReport:
         """Initialize a report from trusted V4 state and explicitly selected originals."""
         if package.manifest.sealed:
@@ -214,7 +227,8 @@ class ReportWorkspace:
                 for path in selected_paths
             )
             snapshot = _Snapshot(
-                format_version=1,
+                format_version=2,
+                report_id=report_id or uuid4(),
                 revision=uuid4(),
                 knowledge_package_id=package.id,
                 sources=sources,
@@ -265,9 +279,119 @@ class ReportWorkspace:
             assert data is not None
             return data
 
-    def commit_section(self, commit: SectionCommit) -> WorkspaceReport:
+    def changed_selected_sources(self, revision: UUID) -> frozenset[str]:
+        """Report unavailable or changed originals without discarding the saved view."""
+        with (
+            directory_fd(self._root) as root,
+            directory_fd(WORKSPACE_DATA_DIR, parent=root) as directory,
+        ):
+            snapshot = _read_snapshot(directory)
+            if revision != snapshot.revision:
+                raise WorkspaceRevisionConflict("The saved report has changed")
+            changed: set[str] = set()
+            for source in snapshot.sources:
+                try:
+                    _recheck_source(root, source)
+                except WorkspaceSourceChanged:
+                    changed.add(source.relative_path)
+            return frozenset(changed)
+
+    def publish_word(self, revision: UUID, content: bytes) -> str:
+        """Bind a new Word artifact to the same saved report revision and originals."""
+        with (
+            directory_fd(self._root) as root,
+            directory_fd(WORKSPACE_DATA_DIR, parent=root) as directory,
+            _write_lock(directory),
+        ):
+            snapshot = _read_snapshot(directory)
+            if revision != snapshot.revision:
+                raise WorkspaceRevisionConflict("The saved report has changed")
+
+            def verify_sources() -> None:
+                for source in snapshot.sources:
+                    _recheck_source(root, source)
+
+            name = f"sustainability-report-{uuid4().hex}.docx"
+            publish_file(root, name, content, before_replace=verify_sources, replace=False)
+        return name
+
+    def save_board_review(
+        self, base_revision: UUID, review: BoardReview
+    ) -> WorkspaceReport:
+        """Publish the chapter review with the same revision and source checks as edits."""
+        review = BoardReview.model_validate(review.model_dump())
+        with (
+            directory_fd(self._root) as root,
+            directory_fd(WORKSPACE_DATA_DIR, parent=root) as directory,
+            _write_lock(directory),
+        ):
+            snapshot = _read_snapshot(directory)
+            if base_revision != snapshot.revision:
+                raise WorkspaceRevisionConflict("The saved report has changed")
+            next_snapshot = snapshot.model_copy(
+                update={"revision": uuid4(), "board_review": review}
+            )
+            result = _project(next_snapshot)
+            _publish(root, directory, next_snapshot)
+        return result
+
+    def refresh_selected_sources(self, base_revision: UUID) -> WorkspaceReport:
+        """Accept updated revisions of the existing, explicitly selected originals."""
+        return self._update_selected_sources(base_revision)
+
+    def reselect_sources(
+        self, base_revision: UUID, selected_paths: Sequence[str]
+    ) -> WorkspaceReport:
+        """Replace the user-approved originals and detach citations to deselected paths."""
+        paths = tuple(selected_paths)
+        if len(set(paths)) != len(paths):
+            raise ValueError("Workspace source paths must be unique")
+        return self._update_selected_sources(base_revision, paths)
+
+    def _update_selected_sources(
+        self, base_revision: UUID, paths: tuple[str, ...] | None = None
+    ) -> WorkspaceReport:
+        with (
+            directory_fd(self._root) as root,
+            directory_fd(WORKSPACE_DATA_DIR, parent=root) as directory,
+            _write_lock(directory),
+        ):
+            snapshot = _read_snapshot(directory)
+            if base_revision != snapshot.revision:
+                raise WorkspaceRevisionConflict("The saved report has changed")
+            previous_sources = {source.relative_path: source for source in snapshot.sources}
+            if paths is None:
+                paths = tuple(previous_sources)
+            refreshed: list[SourceReference] = []
+            for path in paths:
+                source_parts(path)
+                try:
+                    digest, _ = read_source_file(root, path)
+                except (OSError, ValueError) as exc:
+                    raise WorkspaceSourceChanged(path) from exc
+                previous = previous_sources.get(path)
+                refreshed.append(SourceReference(
+                    relative_path=path, sha256=digest,
+                    selection_id=previous.selection_id if previous is not None else uuid4(),
+                ))
+            sources = tuple(refreshed)
+            if sources == snapshot.sources:
+                return _project(snapshot)
+            review = snapshot.board_review.retain_selected_sources(frozenset(paths))
+            next_snapshot = snapshot.model_copy(
+                update={"revision": uuid4(), "sources": sources, "board_review": review}
+            )
+            result = _project(next_snapshot)
+            _publish(root, directory, next_snapshot)
+        return result
+
+    def commit_section(
+        self, commit: SectionCommit, *, board_review: BoardReview | None = None
+    ) -> WorkspaceReport:
         """Check the base and sources, then publish all accepted edits as one revision."""
         commit = SectionCommit.model_validate(commit.model_dump())
+        if board_review is not None:
+            board_review = BoardReview.model_validate(board_review.model_dump())
         with (
             directory_fd(self._root) as root,
             directory_fd(WORKSPACE_DATA_DIR, parent=root) as directory,
@@ -297,6 +421,9 @@ class ReportWorkspace:
                     "last_section_key": commit.section_key,
                     "agent_baselines": baselines,
                     "state": state,
+                    "board_review": (
+                        snapshot.board_review if board_review is None else board_review
+                    ),
                 }
             )
             result = _project(next_snapshot)

@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "sustainability-workbench": {
+      "cwd": ".",
+      "command": "/bin/sh",
+      "args": ["./run-mcp.sh"],
+      "env_vars": [
+        "SUSTAINABILITY_WORKBENCH_REPO",
+        "SUSTAINABILITY_WORKBENCH_PROJECT",
+        "SUSTAINABILITY_WORKBENCH_PYTHON"
+      ]
+    }
+  }
+}

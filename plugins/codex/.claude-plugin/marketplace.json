@@ -1,0 +1,11 @@
+{
+  "name": "sustainability-local",
+  "interface": { "displayName": "Sustainability Workbench" },
+  "plugins": [
+    {
+      "name": "sustainability-workbench",
+      "source": { "source": "local", "path": "./report-editor" },
+      "policy": { "installation": "AVAILABLE", "authentication": "ON_INSTALL" }
+    }
+  ]
+}

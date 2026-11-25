@@ -24,7 +24,7 @@ from sustainability_desk.material.mapping.decisions import (
     materials_for_scope,
     validate_mapping_decisions,
 )
-from sustainability_desk.material.mapping.scope import assemble_mapping_tasks
+from sustainability_desk.material.mapping.scope import MappingScopeDefinition, assemble_mapping_tasks
 
 _OBLIGATION_KEY = "c2.board_statement"
 _STATEMENT_SCOPE_FIELDS = (
@@ -70,6 +70,37 @@ class ParagraphProposal:
     block_id: str
     content: str
     basis_fingerprint: str
+
+
+@dataclass(frozen=True)
+class BoardStatementDefinition:
+    """The existing package obligation and mapping scope for the board statement."""
+
+    section_key: str
+    block_ids: tuple[str, ...]
+    scope: MappingScopeDefinition
+
+
+def board_statement_definition(report: Report) -> BoardStatementDefinition:
+    """Resolve and check the authoritative carriers and mapping scope for this report."""
+    package = knowledge_package_of(report)
+    obligation = next(
+        (item for item in load_report_level_obligations(package) if item.obligationKey == _OBLIGATION_KEY), None
+    )
+    if obligation is None or not obligation.carrierBlockIds or len(obligation.carrierSectionKeys) != 1:
+        raise ValueError("board_statement_obligation_unavailable")
+    carrier_ids = obligation.carrierBlockIds
+    if not all(visible_block_in_report(report, block_id) for block_id in carrier_ids):
+        raise ValueError("board_statement_carrier_unavailable")
+    assembly = assemble_mapping_tasks(
+        load_compiled_report_definition(package), active_block_ids=frozenset(carrier_ids)
+    )
+    if len(assembly.scopes) != 1:
+        raise ValueError("board_statement_mapping_scope_unavailable")
+    (scope,) = assembly.scopes
+    if {task.block_id for task in scope.block_tasks} != set(carrier_ids):
+        raise ValueError("board_statement_mapping_scope_unavailable")
+    return BoardStatementDefinition(obligation.carrierSectionKeys[0], carrier_ids, scope)
 
 
 @dataclass(frozen=True)
@@ -189,24 +220,10 @@ def prepare_board_statement(
     Rebuild from current sources before applying proposals or confirmations.
     """
     snapshot = report.model_copy(deep=True)
-    package = knowledge_package_of(snapshot)
-    obligation = next(
-        (item for item in load_report_level_obligations(package) if item.obligationKey == _OBLIGATION_KEY), None
-    )
-    if obligation is None or not obligation.carrierBlockIds or len(obligation.carrierSectionKeys) != 1:
-        raise ValueError("board_statement_obligation_unavailable")
-    carrier_ids = obligation.carrierBlockIds
-    if not (sufficient_user_blocks | conflicting_blocks).issubset(carrier_ids):
+    board_definition = board_statement_definition(snapshot)
+    scope = board_definition.scope
+    if not (sufficient_user_blocks | conflicting_blocks).issubset(board_definition.block_ids):
         raise ValueError("evidence_assessment_outside_chapter")
-    if not all(visible_block_in_report(snapshot, block_id) for block_id in carrier_ids):
-        raise ValueError("board_statement_carrier_unavailable")
-    definition = load_compiled_report_definition(package)
-    assembly = assemble_mapping_tasks(definition, active_block_ids=frozenset(carrier_ids))
-    if len(assembly.scopes) != 1:
-        raise ValueError("board_statement_mapping_scope_unavailable")
-    (scope,) = assembly.scopes
-    if {task.block_id for task in scope.block_tasks} != set(carrier_ids):
-        raise ValueError("board_statement_mapping_scope_unavailable")
     materials = {material.material_id: material for material in materials_for_scope(dossiers, scope.scope_id)}
     block_decisions = (
         validate_mapping_decisions(scope=scope, dossiers=dossiers, block_decisions=mapping).block_decisions
@@ -220,7 +237,7 @@ def prepare_board_statement(
     }
 
     tasks: list[_BlockTask] = []
-    for block_id in carrier_ids:
+    for block_id in board_definition.block_ids:
         decision = decisions.get(block_id)
         selected_ids = decision.material_ids if decision and decision.disposition == "supported" else ()
         use_files = bool(selected_ids) and all(

@@ -1,38 +1,59 @@
-# Codex 正文面板原型
+# Codex 报告面板
 
-基于 `ef69193` 的晉澧繁中配方和合成资料清单。原型取三个正文视图，沿用 Report 的章节和块标识以及既有渲染计划。供應鏈管理的三段文字根据合成资料手写构造，用作可编辑正文。表格呈现持份者参与样表，行内格式、表格编辑、撤销、Word 保真与 Agent 提议的采纳留到正式接入时验收。
+Codex 插件把已选定的本机报告目录、正文编辑器、章节生成和正式 Word 导出连在一起。当前接通港交所繁體中文报告的董事会声明。其它章节可以从同一份报告查看或修订现有段落。表格目前只读。项目目录保存报告版本、原资料引用和人工确认。生成任务由 Codex 会话执行，面板和 Word 导出不需要模型 API 密钥、Supabase 或额外的常驻服务。
 
-交互沿用仓库 `design.md` §5 的就地编辑和锁定段落语义。点击可编辑段落即可输入，移开焦点结束本次编辑，点击「保存本章」提交草稿。来源按所选段落显示，选区经预览和显式附加进入上下文，导出前按已保存版本展示可确认和仍需处理的事项。保存冲突会保留当前草稿，用户可核对版本差异后决定是否继续保存。
+## 从本机工作区打开报告
 
-## 本地复跑
-
-在仓库根目录执行以下命令，建议 Node.js 22 与项目锁定的 Python 环境。
+在仓库根目录安装锁定的依赖，并选择一个存放资料的目录。初始化命令只接受显式选择的相对文件路径。可定位的资料目前支持 DOCX 正文段落和 UTF-8 文本行。
 
 ```sh
-uv run --project backend --locked python plugins/codex/report-editor/fixture.py tmp/codex-report-editor/jinli-editor.json
-node plugins/codex/report-editor/serve.mjs tmp/codex-report-editor/jinli-editor.json tmp/codex-report-editor/preview-state.json 4319
+export SUSTAINABILITY_WORKBENCH_REPO="$PWD"
+export SUSTAINABILITY_WORKBENCH_PROJECT="/absolute/path/to/report-project"
+uv sync --project backend --locked
+uv run --project backend --locked python -m sustainability_desk.plugin_integration init \
+  "$SUSTAINABILITY_WORKBENCH_PROJECT" --source "board-notes.docx"
+codex plugin marketplace add "$SUSTAINABILITY_WORKBENCH_REPO/plugins/codex"
+codex plugin add sustainability-workbench@sustainability-local
 ```
 
-访问 [本机正文原型](http://localhost:4319) 或 [模拟宿主](http://localhost:4319/host-probe)。两种视图打开即铺满可用空间。宿主支持全屏时，面板自动请求全屏。保存写入指定的合成状态文件，重开后回到最近一次成功保存的章节。
+初始化会建立空报告。若已有准备好的 V4 报告输入，可在初始化时用 `--state` 和 `--report-id` 同时传入可信的状态文件和对应的报告标识。合成验收请改用下节的完整配方。首轮原型的本机草稿需要重建。
 
-界面支持简体中文、繁體中文和英文。它优先读取宿主的语言偏好，再按顺序匹配浏览器的首选语言。没有可匹配的语言时使用英文。晉澧正文和来源按繁體中文呈现。可在模拟宿主地址附加 `?locale=zh-HK`、`?locale=zh-CN` 或 `?locale=en-US` 模拟宿主返回的语言。
-
-已有 Playwright 和 Chrome 时可运行下列命令。路径可指定为工作区现有 Playwright 安装。测试启动专用端口和临时状态，截图写入 `tmp/codex-report-editor`。
+插件读 MCP 进程继承的两个路径变量。同一个实例绑定一个已选定项目。退出当前桌面实例后，使用下列命令启动，传入这次要处理的项目。开发验证所用的桌面包内置 Codex CLI 版本为 `0.171.0-alpha.13`。该版本需要在测试使用的 Codex 配置中启用 `features.enable_mcp_apps`。若已有 `[features]`，将 `enable_mcp_apps = true` 加入现有节。
 
 ```sh
-REPORT_EDITOR_PLAYWRIGHT="$PWD/frontend/node_modules/playwright" node --test plugins/codex/report-editor/browser.test.mjs
-uv run python plugins/codex/host-probe/inspect.py tmp/codex-report-editor
+open -n --env "SUSTAINABILITY_WORKBENCH_REPO=$SUSTAINABILITY_WORKBENCH_REPO" \
+  --env "SUSTAINABILITY_WORKBENCH_PROJECT=$SUSTAINABILITY_WORKBENCH_PROJECT" \
+  -a /Applications/ChatGPT.app
 ```
 
-## 2026-11-25 验收
+在 Codex 会话请插件打开报告或起草董事会声明。模型先读取已选原资料的必要片段，再用知识包任务准备并保存段落。点击段落可直接修订，点击「保存本章」提交。来源审阅显示原文和位置。确认一批证据后，如报告已通过正式检查，面板可以将 Word 写入项目目录。支持文件下载的宿主还可另存副本。重新打开报告会读到上次保存的版本。
 
-- 合并后的后台 Chromium 共 8 项通过，覆盖目录和来源、锁定段落及样表、单击编辑、iframe 默认全屏与显式选区回传、嵌入态保存、并发拒写与草稿恢复、批量确认、窄窗口和三语界面。保存拒绝和重新提交以文件内容读回确认。Word 阻断和确认状态使用测试替身。
-- 共用基线的合成语料、存储合同与文档路径检查共 49 项通过。语料测试走生产装配并渲染草稿 Word。
-- 本机 ChatGPT 桌面版 `26.1117.41037`（构建 `29803`），随包 Codex CLI `0.171.0-alpha.13`。该 CLI 生成的 App Server schema 包含 `mcpServer/resource/read`、`mcpServer/tool/call` 和 `mcpAppUi`，后者有资源 URI 和展示模式。桌面包静态探针在 `390843.ade21fa549.js` 找到全屏和上下文协议，在 `141674.9b708b2989.js` 找到选区处理路径及可用会话输入框约束，在 `911644.eaf037cac0.js` 找到资源和工具调用路径。工具返回 UI 元数据的说明见 [Codex App Server](https://learn.chatgpt.com/docs/app-server)。界面和上下文调用见 [MCP Apps UI 指南](https://developers.openai.com/plugins/build/chatgpt-ui) 和 [插件扩展](https://developers.openai.com/plugins/build/extensions)。
-- 当前证据到桌面包实现和浏览器模拟运行为止。真实 Codex 会话仍需在获准安装后验证仓库级插件发现、全屏挂载、`hostCapabilities.updateModelContext`、用户批准后的上下文以及同一报告写入端点。本阶段只在本机使用合成文件与测试替身执行。
+## 合成验收
 
-## 接入顺序
+将项目变量设为专用的空目录。以下命令使用仓库的晉澧繁中合成配方准备一份带其余报告输入的报告，供董事会声明和最终 Word 流程测试。
 
-优先在 Codex 会话内验 `ui://` 资源挂载和选区附加。会话内路径受限时，可请 Dexter 选择是否接受插件启动的本地编辑页。该页的人工编辑可沿用浏览器验证结果。Agent 取选区可评估已有 MCP 工具或内置浏览器站点工具（WebMCP），后者依赖账户、浏览器权限和宿主验收。[OpenAI 站点工具指南](https://learn.chatgpt.com/docs/webmcp)
+```sh
+PYTHONPATH="$PWD/backend/tests" uv run --project backend --locked python - "$SUSTAINABILITY_WORKBENCH_PROJECT" <<'PY'
+from pathlib import Path
+import sys
+from plugin_acceptance import seed_jinli_plugin_workspace
 
-文件工作区方向提供正式的报告投影、版本和来源指纹校验、章节写入与恢复。模型任务方向提供受控选区任务和确认清单，导出仍由主线批准的诊断与 Word 路径执行。接入时以这些权威边界替换模拟行为。保存冲突处置、批量确认样例和只读表格是本原型的展示决定。
+seed_jinli_plugin_workspace(Path(sys.argv[1]))
+PY
+```
+
+打开报告后起草董事会声明的三个段落，手动改一段并保存。确认前尝试正式导出，应显示阻断。集中核对两项文件证据后确认，再导出并打开 Word。核对人工修改、表格与目录。原资料内容变更后，刷新资料可重新审阅受影响的确认。原件移走或更换路径时，使用 `select-sources` 重新指定完整的资料清单，再在面板重开报告。新文件要重新定位证据。
+
+```sh
+uv run --project backend --locked python -m sustainability_desk.plugin_integration select-sources \
+  "$SUSTAINABILITY_WORKBENCH_PROJECT" --source "retained-notes.docx" --source "replacement.docx"
+```
+
+```sh
+uv run --project backend --locked pytest -q \
+  backend/tests/test_plugin_report_session.py backend/tests/test_codex_report_plugin_mcp.py
+REPORT_EDITOR_PLAYWRIGHT="$PWD/frontend/node_modules/playwright" \
+  node --test plugins/codex/report-editor/browser.test.mjs
+```
+
+已在桌面随包的 App Server 中安装本地插件并读取面板资源。实际 Codex 会话生成并保存董事会声明的一段。其余两段使用合成回放，随后从同一报告版本完成重开、人工修改、批量证据确认和正式 Word 导出回读。Chromium 内的面板也通过真实 MCP 路径验证了编辑、确认和导出。桌面安全限制拦截了对 Codex 窗口的自动操作，真实窗口里的全屏挂载、选区回传和另存对话框仍需桌面验收。界面协议见 [插件界面指南](https://developers.openai.com/plugins/concepts/ui-guidelines#fullscreen) 和 [Codex App Server](https://learn.chatgpt.com/docs/app-server)。

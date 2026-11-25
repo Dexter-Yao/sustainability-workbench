@@ -35,9 +35,10 @@ async function scenario(t) {
   const errors = [];
   return {
     url, file, errors,
-    async page(path = "/", viewport = { width: 1360, height: 900 }, locale = "zh-TW") {
+    async page(path = "/", viewport = { width: 1360, height: 900 }, locale = "zh-TW", configure) {
       const page = await browser.newPage({ viewport, locale });
       page.on("pageerror", (error) => errors.push(error.message));
+      await configure?.(page);
       await page.goto(url + path);
       t.after(async () => page.close());
       return page;
@@ -274,4 +275,150 @@ test("embedded locale prefers the host and skips an unsupported browser preferen
   await preferenceList.getByRole("button", { name: "匯出前檢查" }).waitFor();
   assert.equal(await preferenceList.locator("html").getAttribute("lang"), "zh-Hant");
   assert.deepEqual(run.errors, []);
+});
+
+test("private MCP results bind the editor, evidence batch and Word action to the saved version", async (t) => {
+  const run = await scenario(t);
+  const projection = JSON.parse(await readFile(fixture, "utf8"));
+  const reportId = "f1de32e8-168c-4dca-a1d3-e147d1ee7cc0";
+  const revision = (number) => `1dfdbf73-35a3-4e21-85b6-00000000000${number}`;
+  const panelToken = "synthetic-panel-token";
+  let current = revision(1);
+  const fingerprint = "c".repeat(64);
+  let confirmed = false;
+  let exportCalls = 0;
+  let refreshCalls = 0;
+  let originalsChanged = false;
+  const word = {
+    type: "resource",
+    resource: {
+      uri: "file:///report.docx",
+      mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      blob: "c3ludGhldGljLWJ5dGVz",
+    },
+  };
+  projection.chapters.find((chapter) => chapter.id === projection.initialChapter).generationAvailable = true;
+  const page = await run.page("/host-probe", undefined, "en-US", (page) => page.route("**/prototype", async (route) => {
+    const { name, arguments: params } = route.request().postDataJSON();
+    const open = name === "read_report" && !params.panelToken;
+    if (!open) assert.equal(params.panelToken, panelToken);
+    if (!open) assert.equal(params.reportId, reportId);
+    if (name === "read_report" && !open) refreshCalls += 1;
+    if (name === "save_chapter") {
+      assert.equal(params.revision, current);
+      assert.equal(params.chapterId, projection.initialChapter);
+      if (originalsChanged) {
+        await route.fulfill({ json: { structuredContent: { code: "SOURCE_CHANGED" }, isError: true } });
+        return;
+      }
+      assert.deepEqual(params.edits, [{ blockId: "supply_chain.gov_policy", text: "新版已儲存。" }]);
+      projection.chapters.flatMap((chapter) => chapter.groups).flatMap((group) => group.blocks)
+        .find((block) => block.id === params.edits[0].blockId).text = params.edits[0].text;
+      current = revision(2);
+    }
+    if (name === "refresh_sources") {
+      assert.equal(params.revision, revision(3));
+      originalsChanged = false;
+      confirmed = false;
+      current = revision(4);
+    }
+    if (name === "confirm_evidence") {
+      assert.equal(params.revision, current);
+      assert.deepEqual(params.fingerprints, [fingerprint]);
+      confirmed = true;
+      current = revision(3);
+    }
+    if (name === "export_word") {
+      exportCalls += 1;
+      assert.equal(params.revision, revision(3));
+      assert.equal(confirmed, true);
+      await route.fulfill({ json: {
+        structuredContent: { path: "exports/report.docx", fileName: "report.docx" },
+        _meta: { download: word },
+      } });
+      return;
+    }
+    const report = {
+      ...projection,
+      reportId,
+      language: "zh-Hant",
+      revision: current,
+      lastChapter: projection.initialChapter,
+      review: [{
+        id: "evidence-projection", title: "Disclosure from the report", status: "confirmable",
+        blockId: "supply_chain.gov_policy",
+        evidence: { sources: [
+          { name: "第一份資料", location: "表三 · 供應商管理慣例", excerpts: ["供應商需簽署準則。"] },
+          { name: "第二份資料", kind: "paragraph", ordinal: 12, excerpts: ["已於年度內完成評核。"] },
+        ] },
+        fingerprint, confirmed,
+      }],
+      exportReady: confirmed,
+    };
+    await route.fulfill({ json: {
+      structuredContent: { status: "available" },
+      _meta: { panelToken: open ? panelToken : undefined, report },
+    } });
+  }));
+  const app = page.frameLocator("iframe");
+  await app.getByRole("heading", { name: "供應鏈管理" }).waitFor();
+  assert.ok(!(await app.locator("#report-meta").innerText()).includes("Synthetic"));
+  await app.getByRole("button", { name: "Ask Agent to draft" }).click();
+  await app.getByText("Draft requested.", { exact: false }).waitFor();
+  const draftCall = (await page.evaluate(() => probeReceipts)).find((entry) => entry.method === "ui/message");
+  assert.equal(draftCall.params.role, "user");
+  assert.match(draftCall.params.content[0].text, /draft the board statement/);
+  assert.doesNotMatch(draftCall.params.content[0].text, new RegExp(reportId));
+
+  await edit(app, governance, "新版已儲存。");
+  const refresh = app.getByRole("button", { name: "Load saved version" });
+  assert.equal(await refresh.isDisabled(), true);
+  assert.equal(refreshCalls, 0);
+  assert.equal(await app.locator(governance).innerText(), "新版已儲存。");
+  await app.getByRole("button", { name: "Save chapter" }).click();
+  await app.getByText("Saved", { exact: true }).waitFor();
+  await refresh.click();
+  await page.waitForFunction(() => probeReceipts.some((entry) =>
+    entry.method === "tools/call" && entry.params?.name === "read_report"));
+  await app.getByText("Saved", { exact: true }).waitFor();
+  assert.equal(refreshCalls, 1);
+  assert.equal(await app.locator(governance).innerText(), "新版已儲存。");
+
+  await app.getByRole("button", { name: "Review before export" }).click();
+  const dialog = app.getByRole("dialog");
+  await dialog.getByText("Disclosure from the report").waitFor();
+  assert.deepEqual(await dialog.locator(".review-source blockquote").allTextContents(), [
+    "供應商需簽署準則。", "已於年度內完成評核。",
+  ]);
+  await dialog.getByText("Paragraph 12", { exact: true }).waitFor();
+  await screenshot(page, "10-private-evidence-review");
+  assert.equal(await dialog.getByRole("button", { name: "Export final Word" }).count(), 0);
+  assert.equal(exportCalls, 0);
+  await dialog.getByRole("button", { name: "Confirm 1 item" }).click();
+  await dialog.getByRole("button", { name: "Export final Word" }).click();
+  await dialog.getByText("exports/report.docx").waitFor();
+  assert.equal(exportCalls, 1);
+  await dialog.getByRole("button", { name: "Save a copy" }).click();
+  await page.waitForFunction(() => probeReceipts.some((entry) => entry.method === "ui/download-file"));
+  const receipts = await page.evaluate(() => probeReceipts);
+  assert.deepEqual(receipts.filter((entry) => entry.method === "ui/download-file"), [{
+    method: "ui/download-file", params: { contents: [word] },
+  }]);
+  assert.deepEqual(run.errors, []);
+  await screenshot(page, "11-private-export-receipt");
+
+  await dialog.getByRole("button", { name: "Close", exact: true }).click();
+  originalsChanged = true;
+  await edit(app, governance, "資料變更前的人工修訂。");
+  await app.getByRole("button", { name: "Save chapter" }).click();
+  await app.getByText("Selected sources changed", { exact: true }).waitFor();
+  await app.getByRole("button", { name: "Recheck selected sources" }).click();
+  await app.getByText("New version available", { exact: true }).waitFor();
+  assert.equal(current, revision(4));
+  assert.equal(await app.locator(governance).innerText(), "資料變更前的人工修訂。");
+  await app.getByText("Compare versions", { exact: true }).click();
+  await app.getByText("新版已儲存。", { exact: true }).waitFor();
+  await app.getByRole("button", { name: "Keep my edits and use the latest version" }).click();
+  await app.getByText("Unsaved changes", { exact: true }).waitFor();
+  assert.equal(await app.locator(governance).innerText(), "資料變更前的人工修訂。");
 });

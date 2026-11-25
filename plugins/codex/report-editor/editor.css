@@ -161,6 +161,16 @@ dialog footer { margin-top: 20px; border-top: 1px solid var(--line); padding-top
 .review-item { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 5px; border-bottom: 1px solid var(--line); padding: 10px 0; }
 .review-item span { display: block; }
 .review-item button { padding: 3px 7px; }
+.review-source { margin-top: 9px; }
+.review-source p { margin: 2px 0; }
+.review-source blockquote {
+  margin: 6px 0;
+  padding-inline-start: 9px;
+  border-inline-start: 2px solid var(--line);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+dialog bdi { overflow-wrap: anywhere; }
 @media (max-width: 900px) {
   .workspace { grid-template-columns: minmax(0, 1fr) clamp(190px, 30vw, 250px); }
   nav { grid-column: 1 / -1; padding-block: 14px; border-bottom: 1px solid var(--line); }

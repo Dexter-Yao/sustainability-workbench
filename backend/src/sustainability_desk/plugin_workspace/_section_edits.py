@@ -38,6 +38,16 @@ class ParagraphEdit(BaseModel):
         return content
 
 
+def is_editable_paragraph(block: Block) -> bool:
+    """Match the standalone report's editable prose boundary."""
+    return (
+        block.type == "paragraph"
+        and block.blockType in {"generative", "constrained"}
+        and not block.listType
+        and block.state not in {"locked", "omitted"}
+    )
+
+
 def _section_blocks(
     sections: list[Section], report: Report, target: str, *, in_target: bool = False
 ) -> Iterator[Block]:
@@ -65,13 +75,7 @@ def prepare_section_edits(
         block = blocks.get(edit.block_id)
         if block is None:
             raise SectionEditRejected("Block is outside the visible chapter")
-        # Matches the editable prose projection in frontend/lib/derive.ts.
-        if (
-            block.type != "paragraph"
-            or block.blockType not in {"generative", "constrained"}
-            or block.listType
-            or block.state in {"locked", "omitted"}
-        ):
+        if not is_editable_paragraph(block):
             raise SectionEditRejected("Block is not an editable paragraph")
         paragraphs[block.id] = StoredGeneratedBlock(
             content=list(edit.content), state="ready"

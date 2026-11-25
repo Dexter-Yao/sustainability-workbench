@@ -3,13 +3,15 @@
 import { interfaceMessages } from "./messages.mjs";
 import { connect } from "./transport.mjs";
 
-// The prototype projection currently uses the single Traditional Chinese Jinli fixture.
 const reportLang = { lang: "zh-Hant" };
 const byId = (id) => document.getElementById(id);
 const page = byId("page");
 const inspector = byId("inspector-body");
 const dialog = byId("review-dialog");
 const save = byId("save");
+const refresh = byId("refresh");
+const generate = byId("generate");
+const review = byId("review");
 let transport;
 let copy;
 let report;
@@ -19,12 +21,31 @@ let selection;
 let preview;
 let latest;
 let busy = false;
+let sourcesChanged = false;
+let draftRequestPending = false;
 let edits = new Map();
+let exported;
 const activeChapter = () => report.chapters.find((chapter) => chapter.id === chapterId);
 const blocks = (chapter) => chapter.groups.flatMap((group) => group.blocks);
 const findBlock = (id, projection = report) => projection.chapters.flatMap(blocks).find((block) => block.id === id);
 const locate = (id) => document.getElementById(id);
 const setStatus = (message) => { byId("status").textContent = message; };
+
+function reportArguments(args = {}) {
+  return report.reportId ? { reportId: report.reportId, ...args } : args;
+}
+
+function loadProjection(projection) {
+  if (!projection?.chapters?.length || !Array.isArray(projection.review)) {
+    throw new Error("INVALID_REPORT_PROJECTION");
+  }
+  if (report?.reportId && projection.reportId !== report.reportId) throw new Error("WRONG_REPORT");
+  report = projection;
+  sourcesChanged = report.review.some((item) => item.diagnosticCode === "selected_source_changed");
+  reportLang.lang = report.language ?? "zh-Hant";
+  if (!activeChapter()) chapterId = report.lastChapter ?? report.initialChapter;
+  if (!activeChapter()) chapterId = report.chapters[0].id;
+}
 
 function node(tag, text, attributes = {}) {
   const element = document.createElement(tag);
@@ -38,9 +59,31 @@ function button(text, action, attributes = {}) {
   return el;
 }
 
+function showEvidence(container, evidence, className) {
+  const sources = new Map();
+  for (const source of evidence.sources ?? [evidence]) {
+    let detail = sources.get(source.name);
+    if (!detail) {
+      detail = node("section", "", { class: className, ...reportLang });
+      if (source.name) detail.append(node("strong", source.name));
+      sources.set(source.name, detail);
+      container.append(detail);
+    }
+    const location = copy.sourceLocation[source.kind]?.(source.ordinal) ?? source.location;
+    if (location) detail.append(node("p", location, { class: "support" }));
+    for (const excerpt of source.excerpts ?? []) detail.append(node("blockquote", excerpt));
+  }
+}
+
 function updateStatus() {
-  setStatus(busy ? copy.saving : latest ? copy.conflictStatus : edits.size ? copy.dirty : copy.saved);
-  save.disabled = busy || Boolean(latest) || !edits.size;
+  const savedStatus = edits.size ? copy.dirty : copy.saved;
+  const currentStatus = latest ? copy.conflictStatus : sourcesChanged ? copy.sourcesChanged : savedStatus;
+  setStatus(busy ? copy.saving : currentStatus);
+  refresh.textContent = sourcesChanged ? copy.refreshSources : copy.refresh;
+  refresh.disabled = busy || Boolean(latest) || (edits.size > 0 && !sourcesChanged);
+  generate.hidden = !transport.send || !activeChapter().generationAvailable;
+  generate.disabled = draftRequestPending || busy || Boolean(latest) || sourcesChanged || edits.size > 0;
+  save.disabled = busy || Boolean(latest) || sourcesChanged || !edits.size;
 }
 
 function chooseBlock(id) {
@@ -54,9 +97,10 @@ function chooseBlock(id) {
 
 function showBlock(id) {
   const chapter = report.chapters.find((chapter) => blocks(chapter).some((block) => block.id === id));
+  if (!chapter) return;
   if (chapter.id !== chapterId) selectChapter(chapter.id);
   const paragraph = locate(id);
-  paragraph.scrollIntoView({ block: "center" });
+  paragraph?.scrollIntoView({ block: "center" });
   focusBlock(id);
 }
 
@@ -131,10 +175,7 @@ function drawInspector() {
     inspector.append(node("p", selectedId ? copy.noEvidence : copy.inspectHint, { class: "support" }));
     return;
   }
-  const source = node("section", "", { class: "evidence", ...reportLang });
-  source.append(node("strong", evidence.name), node("p", evidence.location, { class: "support" }));
-  for (const excerpt of evidence.excerpts) source.append(node("blockquote", excerpt));
-  inspector.append(source);
+  showEvidence(inspector, evidence, "evidence");
 }
 
 function paragraph(block) {
@@ -207,9 +248,9 @@ document.addEventListener("selectionchange", () => {
 
 function table(block) {
   const result = node("table", "", reportLang);
-  result.createCaption().textContent = block.caption;
+  if (block.caption) result.createCaption().textContent = block.caption;
   const header = result.createTHead().insertRow();
-  for (const label of block.rows[0]) header.append(node("th", label, { scope: "col" }));
+  for (const label of block.rows[0] ?? []) header.append(node("th", label, { scope: "col" }));
   const body = result.createTBody();
   for (const row of block.rows.slice(1)) {
     const tr = body.insertRow();
@@ -229,7 +270,7 @@ function showConflict() {
       node("strong", copy.mine), node("p", text, reportLang));
   }
   details.append(button(edits.size ? copy.useMine : copy.useLatest, () => {
-    report = latest;
+    loadProjection(latest);
     latest = null;
     draw();
     if (edits.size) save.focus();
@@ -251,6 +292,9 @@ function draw() {
     for (const block of group.blocks) column.append(block.kind === "table" ? table(block) : paragraph(block));
   }
   page.replaceChildren(column);
+  const metadata = byId("report-meta");
+  metadata.replaceChildren(node("span", report.company, reportLang), ` · ${report.year}`);
+  if (!report.reportId) metadata.append(` · ${copy.sample}`);
   drawInspector();
   updateStatus();
 }
@@ -264,11 +308,14 @@ async function saveChapter() {
   updateStatus();
   let error;
   try {
-    const result = await transport.tool("save_chapter", { revision: report.revision, chapterId, edits: payload });
-    if (result.code === "STALE_REVISION") latest = result.current;
+    const result = await transport.tool("save_chapter", reportArguments({
+      revision: report.revision, chapterId, edits: payload,
+    }));
+    if (result.code === "STALE_REVISION" && result.current) latest = result.current;
+    else if (result.code === "SOURCE_CHANGED") sourcesChanged = true;
     else if (result.code) error = result.code === "INVALID_TEXT" ? copy.invalidText : copy.saveFailed;
     else {
-      report = result;
+      loadProjection(result);
       edits.clear();
       preview = null;
     }
@@ -284,57 +331,154 @@ async function saveChapter() {
   }
 }
 
+async function refreshReport() {
+  if (refresh.disabled) return;
+  busy = true;
+  page.inert = true;
+  updateStatus();
+  let error;
+  try {
+    const result = sourcesChanged
+      ? await transport.tool("refresh_sources", reportArguments({ revision: report.revision }))
+      : await transport.tool("read_report", reportArguments());
+    const projection = result.code === "STALE_REVISION" ? result.current : result;
+    if (!projection?.chapters) throw new Error("REFRESH_UNAVAILABLE");
+    if (edits.size) latest = projection;
+    else loadProjection(projection);
+    exported = null;
+  } catch {
+    error = copy.refreshFailed;
+  } finally {
+    busy = false;
+    page.inert = false;
+  }
+  draw();
+  if (error) setStatus(error);
+}
+
+async function requestDraft() {
+  if (generate.disabled || !transport.send) return;
+  draftRequestPending = true;
+  generate.disabled = true;
+  let message;
+  try {
+    await transport.send(copy.generatePrompt);
+    message = copy.generateRequested;
+  } catch {
+    message = copy.generateFailed;
+  } finally {
+    draftRequestPending = false;
+  }
+  updateStatus();
+  setStatus(message);
+}
+
+async function reviewAction(name, { extra = {}, failed, receive }) {
+  if (busy) return;
+  busy = true;
+  for (const control of dialog.querySelectorAll("button")) control.disabled = true;
+  let note = "";
+  try {
+    const result = await transport.tool(name, reportArguments({ revision: report.revision, ...extra }));
+    if (result.code === "STALE_REVISION" && result.current) {
+      loadProjection(result.current);
+      exported = null;
+      note = copy.reviewStale;
+    } else if (result.code) {
+      if (result.report) loadProjection(result.report);
+      if (result.code === "SOURCE_CHANGED") sourcesChanged = true;
+      note = failed;
+    } else {
+      receive(result);
+    }
+  } catch {
+    note = failed;
+  } finally {
+    busy = false;
+    draw();
+    drawReview(note);
+    dialog.querySelector("[autofocus]")?.focus();
+  }
+}
+
+function reviewItem(item) {
+  const row = node("div", "", { class: "review-item" });
+  const body = node("div");
+  const fallback = copy.reviewItems[item.id];
+  const title = item.title ?? fallback?.title;
+  const reason = item.reason ?? fallback?.reason ?? copy.diagnostic[item.diagnosticCode];
+  const block = findBlock(item.blockId);
+  const source = item.evidence ?? block?.evidence;
+  if (title) body.append(node("strong", title));
+  const state = item.status === "blocked" ? copy.blockers : item.confirmed ? copy.confirmed : copy.pending;
+  const description = node("span", reason ?? state, { class: "support" });
+  if (source?.name && !report.reportId) description.append(" · ", node("bdi", source.name, reportLang));
+  body.append(description);
+  if (source && report.reportId) showEvidence(body, source, "review-source");
+  row.append(body);
+  if (block) {
+    row.append(button(copy.located, () => {
+      dialog.close();
+      showBlock(block.id);
+    }));
+  }
+  return row;
+}
+
 function drawReview(note = "") {
   const entries = report.review;
   const header = node("header");
   header.append(node("h2", copy.review, { id: "dialog-title" }),
     button(copy.close, () => dialog.close(), { autofocus: "" }));
-  dialog.replaceChildren(header,
-    node("p", `${copy.reportRevision(report.revision)} · ${copy.reviewHelp}`, { class: "support" }));
+  const description = typeof report.revision === "number"
+    ? `${copy.reportRevision(report.revision)} · ${copy.reviewHelp}` : copy.reviewHelp;
+  dialog.replaceChildren(header, node("p", description, { class: "support" }));
   if (note) dialog.append(node("p", note, { role: "status" }));
   for (const [status, title] of [["confirmable", copy.candidates], ["blocked", copy.blockers]]) {
-    dialog.append(node("h3", title));
-    for (const item of entries.filter((entry) => entry.status === status)) {
-      const row = node("div", "", { class: "review-item" });
-      const body = node("div");
-      const { title, reason } = copy.reviewItems[item.id];
-      body.append(node("strong", title));
-      const source = findBlock(item.blockId)?.evidence;
-      const description = node("span", reason || (item.confirmed ? copy.confirmed : copy.pending), { class: "support" });
-      if (!reason && source) description.append(" · ", node("bdi", source.name, reportLang));
-      body.append(description);
-      row.append(body, button(copy.located, () => {
-        dialog.close();
-        showBlock(item.blockId);
-      }));
-      dialog.append(row);
-    }
+    const matches = entries.filter((entry) => entry.status === status);
+    if (!matches.length) continue;
+    const heading = status === "confirmable" && matches.every((entry) => entry.confirmed) ? copy.confirmed : title;
+    dialog.append(node("h3", heading));
+    for (const item of matches) dialog.append(reviewItem(item));
   }
-  const pending = entries.filter((item) => item.status === "confirmable" && !item.confirmed).length;
+  const pending = entries.filter((item) => item.status === "confirmable" && !item.confirmed);
+  const fingerprints = pending.map((item) => item.fingerprint);
   const footer = node("footer");
-  footer.append(node("span", copy.blocked, { class: "support" }));
-  if (pending) {
-    const confirm = button(copy.confirm(pending), async () => {
-      confirm.disabled = true;
-      try {
-        const result = await transport.tool("confirm_evidence", { revision: report.revision });
-        if (result.code === "STALE_REVISION") {
-          report = result.current;
-          draw();
-          drawReview(copy.reviewStale);
-        } else if (result.code) {
-          drawReview(copy.saveFailed);
-        } else {
-          report = result;
-          draw();
-          drawReview();
+  if (exported?.revision === report.revision) {
+    const outcome = node("p", copy.exported, { role: "status", class: "support" });
+    outcome.append(" · ", node("bdi", exported.path));
+    footer.append(outcome);
+    if (exported.download && transport.download) {
+      const download = button(copy.download, async () => {
+        download.disabled = true;
+        try {
+          await transport.download(exported.download);
+        } catch {
+          outcome.append(" ", copy.downloadFailed);
+        } finally {
+          download.disabled = false;
         }
-      } catch {
-        drawReview(copy.saveFailed);
-      }
-      dialog.querySelector("[autofocus]")?.focus();
-    }, { class: "primary" });
-    footer.append(confirm);
+      });
+      footer.append(download);
+    }
+  } else if (report.exportReady && !sourcesChanged) {
+    footer.append(button(copy.exportWord, () => reviewAction("export_word", {
+      failed: copy.exportFailed,
+      receive(result) {
+        if (typeof result.path !== "string" || !result.path) throw new Error("INVALID_EXPORT_RECEIPT");
+        exported = { ...result, revision: report.revision };
+      },
+    }), { class: "primary" }));
+  } else {
+    footer.append(node("span", copy.blocked, { class: "support" }));
+  }
+  const batchPresent = !report.reportId || fingerprints.every((fingerprint) => typeof fingerprint === "string" && fingerprint);
+  if (!sourcesChanged && pending.length && batchPresent) {
+    footer.append(button(copy.confirm(pending.length), () => reviewAction("confirm_evidence", {
+      extra: report.reportId ? { fingerprints } : {},
+      failed: copy.saveFailed,
+      receive: loadProjection,
+    }), { class: "primary" }));
   }
   dialog.append(footer);
 }
@@ -353,14 +497,16 @@ async function start() {
   try {
     transport = await connect();
     setInterfaceLanguage(transport.locale);
-    report = await transport.tool("read_report");
+    loadProjection(await transport.open());
   } catch {
     if (!copy) setInterfaceLanguage();
     setStatus(copy.loadFailed);
     return;
   }
-  byId("report-meta").append(node("span", report.company, reportLang), ` · ${report.year} · ${copy.sample}`);
-  chapterId = report.lastChapter;
+  refresh.hidden = !report.reportId;
+  refresh.addEventListener("click", refreshReport);
+  generate.textContent = copy.generate;
+  generate.addEventListener("click", requestDraft);
   save.textContent = copy.save;
   save.hidden = false;
   save.addEventListener("click", saveChapter);
@@ -370,7 +516,6 @@ async function start() {
       void saveChapter();
     }
   });
-  const review = byId("review");
   review.hidden = false;
   review.textContent = copy.review;
   review.addEventListener("click", () => {
@@ -380,6 +525,9 @@ async function start() {
     }
     drawReview();
     dialog.showModal();
+  });
+  dialog.addEventListener("cancel", (event) => {
+    if (busy) event.preventDefault();
   });
   byId("workspace").hidden = false;
   draw();

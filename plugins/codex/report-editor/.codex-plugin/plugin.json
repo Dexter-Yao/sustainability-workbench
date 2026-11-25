@@ -1,0 +1,16 @@
+{
+  "name": "sustainability-workbench",
+  "version": "0.1.0",
+  "description": "Open, draft, review and export an ESG report from a local project.",
+  "license": "MIT",
+  "skills": "./skills/",
+  "mcpServers": "./.mcp.json",
+  "interface": {
+    "displayName": "Sustainability Workbench",
+    "shortDescription": "Write and review an ESG report",
+    "longDescription": "Open the reporting panel, draft the board statement from selected sources, confirm cited evidence and export a Word report.",
+    "category": "Productivity",
+    "capabilities": ["Interactive", "Read", "Write"],
+    "defaultPrompt": ["Open my ESG report."]
+  }
+}

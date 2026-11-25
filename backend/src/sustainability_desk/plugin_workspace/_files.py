@@ -81,9 +81,14 @@ def read_source_file(
 
 
 def publish_file(
-    directory: int, name: str, data: bytes, *, before_replace: Callable[[], None]
+    directory: int,
+    name: str,
+    data: bytes,
+    *,
+    before_replace: Callable[[], None],
+    replace: bool = True,
 ) -> None:
-    """Stage and sync a sibling file, then atomically replace the saved file."""
+    """Stage and sync a sibling file, then atomically publish it."""
     temporary = f".{name}.{uuid4().hex}.tmp"
     fd = os.open(
         temporary, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600, dir_fd=directory
@@ -94,7 +99,11 @@ def publish_file(
             stream.flush()
             os.fsync(stream.fileno())
         before_replace()
-        os.replace(temporary, name, src_dir_fd=directory, dst_dir_fd=directory)
+        if replace:
+            os.replace(temporary, name, src_dir_fd=directory, dst_dir_fd=directory)
+        else:
+            os.link(temporary, name, src_dir_fd=directory, dst_dir_fd=directory)
+            os.unlink(temporary, dir_fd=directory)
     except BaseException:
         with suppress(OSError):
             os.unlink(temporary, dir_fd=directory)
