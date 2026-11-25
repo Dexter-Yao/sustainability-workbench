@@ -319,7 +319,6 @@ export function applyStoredStateToTemplate(
     fields: applyFieldValues(template, state),
     intakeItems: applyIntakeAnswers(template, state),
     assessmentInput: state.assessmentInput ?? template.assessmentInput ?? null,
-    assessment: null,
     disclosureProfile: state.disclosureProfile ?? template.disclosureProfile ?? null,
     appendixPackage: storedAppendix
       ? {

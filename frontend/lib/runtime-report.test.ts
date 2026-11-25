@@ -42,9 +42,17 @@ const state: StoredReportStateV4 = {
 };
 
 describe("restoreRuntimeReport", () => {
-  it("在 Planner 动态装配后回填议题问卷和生成正文", async () => {
+  it("在 Planner 动态装配后回填用户事实并保留权威评分结果", async () => {
     const assembled: Report = {
       ...staticTemplate,
+      assessment: {
+        reportingYear: 2025,
+        threshold: { financial: 3, impact: 3 },
+        topics: [{
+          assessmentTopicId: "climate_change", determination: "scored",
+          financialScore: 5, impactScore: 5, materiality: "dual",
+        }],
+      },
       intakeItems: [{ key: "climate.q1", contentScopeId: "climate_change", prompt: "问题", kind: "text" }],
       sections: [{
         key: "climate_change",
@@ -61,9 +69,15 @@ describe("restoreRuntimeReport", () => {
     };
     apiMocks.plan.mockResolvedValueOnce({ report: assembled, diagnostics: [], added: ["climate_change"], dropped: [] });
 
-    const restored = await restoreRuntimeReport(staticTemplate, state, "cv-current");
+    const staleTemplate: Report = {
+      ...staticTemplate, assessment: { reportingYear: 2024, topics: [] },
+    };
+    const restored = await restoreRuntimeReport(staleTemplate, state, "cv-current");
 
-    expect(apiMocks.plan).toHaveBeenCalledWith(expect.objectContaining({ assessmentInput: state.assessmentInput }), "cv-current");
+    expect(apiMocks.plan).toHaveBeenCalledWith(expect.objectContaining({
+      assessmentInput: state.assessmentInput, assessment: null,
+    }), "cv-current");
+    expect(restored.assessment).toEqual(assembled.assessment);
     expect(restored.intakeItems[0]?.answer).toBe("已填写");
     expect(restored.sections[0]?.blocks[0]).toMatchObject({
       state: "ready",

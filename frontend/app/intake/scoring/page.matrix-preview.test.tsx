@@ -15,6 +15,7 @@ vi.mock("@/lib/app-context", () => ({
     // 分类名是包资产：真实 useApp() 保证 report 非空（AppProvider 在 report 为空时
     // 直接渲染错误页），此处补齐 assessmentVocabulary 才是真实形态。
     report: {
+      sections: [{ blocks: [{ id: "sm.matrix_image", image: { caption: "双重重要性议题矩阵" } }] }],
       assessmentVocabulary: {
         materiality: { dual: "双重重要性", impact: "影响重要性", financial: "财务重要性", non: "非重要性" },
         materialityAxes: { financial: "财务重要性", impact: "影响重要性" },
@@ -76,7 +77,7 @@ describe("矩阵增量预览", () => {
   it("进入页面矩阵即在场：零评分显示空画布与实时状态", async () => {
     fetchAssessmentInput.mockResolvedValue(inputFixture());
     render(<IntakeScoringPage />);
-    await screen.findByRole("img", { name: "双重重要性议题矩阵" });
+    await screen.findByRole("group", { name: "双重重要性议题矩阵" });
     expect(screen.getByText("已评分 0 / 2 · 随填写实时更新")).toBeTruthy();
     expect(document.querySelector('[data-quadrant="dual"]')).toBeTruthy();
   });
@@ -91,7 +92,7 @@ describe("矩阵增量预览", () => {
       }),
     );
     render(<IntakeScoringPage />);
-    await screen.findByRole("img", { name: "双重重要性议题矩阵" });
+    await screen.findByRole("group", { name: "双重重要性议题矩阵" });
     expect(document.querySelector('[data-topic-id="t1"]')).toBeTruthy();
     expect(document.querySelector('[data-topic-id="t2"]')).toBeNull();
     expect(screen.getByText("已评分 1 / 2 · 随填写实时更新")).toBeTruthy();
@@ -136,7 +137,7 @@ describe("矩阵增量预览", () => {
     });
 
     render(<IntakeScoringPage />);
-    await screen.findByRole("img", { name: "双重重要性议题矩阵" });
+    await screen.findByRole("group", { name: "双重重要性议题矩阵" });
 
     // 填上最后一分（t2 两维），触发防抖自动保存 → 回填权威 resolved。
     await act(async () => {
@@ -151,7 +152,7 @@ describe("矩阵增量预览", () => {
     expect(putAssessmentInput).toHaveBeenCalled();
 
     await screen.findByText(/评估完成：/, {}, { timeout: 5_000 });
-    expect(screen.getByText(/该矩阵将进入报告「议题重要性评估」章/)).toBeTruthy();
+    expect(screen.getByText(/该矩阵将纳入报告/)).toBeTruthy();
     const panel = document.querySelector(".gs-scoring-matrix-panel");
     expect(panel?.className).toContain("gs-matrix-reveal");
   });

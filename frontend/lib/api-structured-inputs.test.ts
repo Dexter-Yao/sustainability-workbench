@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   downloadAssessmentTemplate,
   fetchAssessmentInput,
+  fetchMatrixImage,
   fetchQuantitativeMetricsInput,
   importAssessmentWorkbook,
   importQuantitativeMetricsWorkbook,
@@ -106,6 +107,22 @@ describe("structured input API", () => {
     expect(fetchMock.mock.calls[1]?.[0]).toContain(
       "/api/reports/report%2Fid/structured-inputs/quantitative-metrics",
     );
+  });
+
+  it("向矩阵预览端点发送当前报告配置", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response("png", {
+      headers: { "Content-Type": "image/png" },
+    }));
+    vi.stubGlobal("fetch", fetchMock);
+    const assessment = { reportingYear: 2026, threshold: { financial: 4, impact: 4 }, topics: [] };
+
+    await fetchMatrixImage(assessment, "hkex_en@1", ["dual", "impact"]);
+
+    const url = new URL(String(fetchMock.mock.calls[0]?.[0]), "http://localhost");
+    expect(url.pathname).toBe("/api/assessment/matrix");
+    expect(url.searchParams.get("report_profile_id")).toBe("hkex_en@1");
+    expect(url.searchParams.get("visible")).toBe("dual,impact");
+    expect(JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body))).toEqual(assessment);
   });
 
   it("在线写入只发送服务端合同字段和 expected_state_seq", async () => {

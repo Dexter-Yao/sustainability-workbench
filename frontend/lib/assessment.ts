@@ -5,3 +5,4 @@ import type { MaterialityScoreInput, MaterialityThreshold } from "./schema";
 export type ScoredTopic = MaterialityScoreInput;
 
 export const DEFAULT_THRESHOLD: MaterialityThreshold = { financial: 4.0, impact: 4.0 };
+export const MATRIX_IMAGE_BLOCK_ID = "sm.matrix_image";

@@ -1,5 +1,5 @@
-// ABOUTME: 双重重要性矩阵图（后端单一渲染源）——据评估结果请后端 PNG 显示，与 Word 导出同一图源(所见即所得)。
-// ABOUTME: 评分页/编辑台共用；防抖请求、保留旧图避免闪烁、生成中显示等尺寸占位、失败回退 fallback；blob URL 卸载即回收。
+// ABOUTME(en): Previews the materiality matrix from the same profile-specific renderer used for Word.
+// ABOUTME: 编辑台防抖请求，重绘时保留旧图；加载占位沿用宽幅图比例，blob URL 卸载即回收。
 // ABOUTME: visibleMaterialities 为视图级过滤（交互预览）；不传完整渲染，全分类隐藏时占位不发请求。
 "use client";
 
@@ -9,16 +9,17 @@ import { fetchMatrixImage } from "@/lib/api";
 import { useT } from "@/lib/i18n/locale-context";
 import type { AssessmentResult, Materiality } from "@/lib/schema";
 
-/** 矩阵图块 ID：与 report_contract.yaml 中 sm.matrix_image 一致。 */
-export const MATRIX_IMAGE_BLOCK_ID = "sm.matrix_image";
-
 export function MatrixImage({
   assessment,
+  reportProfileId,
+  caption,
   fallback = null,
   maxWidth = 520,
   visibleMaterialities,
 }: {
   assessment: AssessmentResult | null | undefined;
+  reportProfileId: string;
+  caption?: string | null;
   fallback?: ReactNode;
   maxWidth?: number;
   visibleMaterialities?: readonly Materiality[];
@@ -39,6 +40,7 @@ export function MatrixImage({
     const timer = setTimeout(() => {
       fetchMatrixImage(
         assessment,
+        reportProfileId,
         visibleKey ? (visibleKey.split(",") as Materiality[]) : undefined,
       )
         .then((blob) => {
@@ -57,7 +59,7 @@ export function MatrixImage({
       alive = false;
       clearTimeout(timer);
     };
-  }, [assessment, topicCount, allHidden, visibleKey]);
+  }, [assessment, allHidden, reportProfileId, topicCount, visibleKey]);
 
   useEffect(
     () => () => {
@@ -72,7 +74,7 @@ export function MatrixImage({
         style={{
           width: "100%",
           maxWidth,
-          aspectRatio: "1 / 1",
+          aspectRatio: "8 / 5",
           margin: "0 auto",
           display: "grid",
           placeItems: "center",
@@ -89,7 +91,7 @@ export function MatrixImage({
       // eslint-disable-next-line @next/next/no-img-element
       <img
         src={url}
-        alt={t.documentNodes.matrixAlt}
+        alt={caption ?? t.scoring.matrixHeading}
         style={{ display: "block", width: "100%", maxWidth, margin: "0 auto" }}
       />
     );
@@ -104,7 +106,7 @@ export function MatrixImage({
         style={{
           width: "100%",
           maxWidth,
-          aspectRatio: "1 / 1",
+          aspectRatio: "8 / 5",
           margin: "0 auto",
           display: "grid",
           placeItems: "center",

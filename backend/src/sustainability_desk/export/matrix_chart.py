@@ -1,42 +1,35 @@
-# ABOUTME: 双重重要性矩阵图渲染——据评估得分生成 PNG（matplotlib 绘图，标签避让与引线自实现）。
-# ABOUTME: 得分仅用于画图，绝不进入任何模型 prompt（LLM 上下文边界）；十字取阈值并置于几何中心，四象限等面积。
-# ABOUTME: visible_materialities 仅供交互预览按分类过滤散点；Word 导出调用不传参，始终完整渲染。
-# ABOUTME(en): Double materiality matrix rendering — a PNG from assessment scores; label spreading is our own.
-# ABOUTME(en): Scores are used only for drawing and never enter any model prompt; quadrants are equal-area on the axes.
+# ABOUTME(en): Renders the scored materiality matrix for the report preview and Word.
+# ABOUTME(en): Thresholds and scores determine placement. Measured labels keep every plotted topic readable.
 from __future__ import annotations
 
-import logging
+import json
+from collections import defaultdict
 from io import BytesIO
+from math import ceil, floor
 from typing import AbstractSet
 
-import matplotlib
+from matplotlib import patheffects
+from matplotlib.axes import Axes
+from matplotlib.backends.backend_agg import FigureCanvasAgg
+from matplotlib.figure import Figure
+from matplotlib.patches import Rectangle
+from matplotlib.transforms import Bbox
 
-matplotlib.use("Agg")
-
-import matplotlib.pyplot as plt  # noqa: E402 — 必须在 use("Agg") 之后导入
-from matplotlib.patches import Rectangle  # noqa: E402
-
-from sustainability_desk.contract.models import (  # noqa: E402
-    AssessmentResult,
-    Materiality,
-    MaterialityThreshold,
-)
-from sustainability_desk.contract.assessment_classify import DEFAULT_THRESHOLD  # noqa: E402
-from sustainability_desk.contract.knowledge_packages import KnowledgePackage  # noqa: E402
-from sustainability_desk.contract.loader import assessment_vocabulary
-from sustainability_desk.contract.topic_registry import load_topic_contract  # noqa: E402
-from sustainability_desk.export.chart_fonts import configure_chart_font  # noqa: E402
-
-logger = logging.getLogger(__name__)
+from sustainability_desk.contract.assessment_classify import DEFAULT_THRESHOLD
+from sustainability_desk.contract.knowledge_packages import BACKEND, KnowledgePackage
+from sustainability_desk.contract.loader import assessment_vocabulary, load_package_contract
+from sustainability_desk.contract.models import AssessmentResult, Materiality, MaterialityThreshold
+from sustainability_desk.contract.topic_registry import load_topic_contract
+from sustainability_desk.export.chart_fonts import configure_chart_font
 
 MATRIX_IMAGE_BLOCK_ID = "sm.matrix_image"
 
-_QUADRANT_BLUE = "#3D7CC9"
-_DOT_PURPLE = "#7048AE"
-_AXIS_GREEN = "#5FB246"
-_LABEL_GRAY = "#1F2937"
-_LEADER_GRAY = "#9CA3AF"
-_VISIBLE_CATEGORIES: frozenset[str] = frozenset(("dual", "impact", "financial", "non"))
+_MATRIX_COLORS = json.loads((BACKEND / "data" / "materiality_matrix_colors.json").read_text(encoding="utf-8"))
+_INK = "#3C443E"
+_AXIS = "#677069"
+_GRID = "#E2E6E1"
+_LEADER = "#A5AEA6"
+_VISIBLE_CATEGORIES: frozenset[str] = frozenset(_MATRIX_COLORS["quadrants"])
 
 _CHOSEN_FONT = configure_chart_font()
 
@@ -54,6 +47,14 @@ def parse_visible_materialities(visible: str) -> set[Materiality]:
     return parsed
 
 
+def _score_ticks(threshold: float, radius: float, maximum: float, pixels: float) -> list[float]:
+    step = 0.5 if radius <= 1.4 else 1.0
+    lower = max(0, ceil((threshold - radius) / step))
+    upper = floor(min(maximum, threshold + radius) / step)
+    majors = [index * step for index in range(lower, upper + 1) if abs(index * step - threshold) * pixels / (2 * radius) >= 24]
+    return sorted([*majors, threshold])
+
+
 def render_materiality_matrix(
     assessment: AssessmentResult,
     *,
@@ -61,151 +62,117 @@ def render_materiality_matrix(
     threshold: MaterialityThreshold | None = None,
     visible_materialities: AbstractSet[Materiality] | None = None,
 ) -> bytes:
-    """据评估结果渲染双重重要性矩阵 PNG（横轴财务、纵轴影响）。
+    """Draw the same four equal-area quadrants for full and filtered views.
 
-    十字线取分类阈值并置于几何中心，使四象限等面积、各议题落入其所属象限；议题按得分散点，
-    名称经 _spread_labels 自动避让并按需加引线，全部约束在绘图区内。得分仅用于画图，绝不进入 prompt。
-
-    ``visible_materialities`` 为视图级过滤：仅散点与标签按分类筛选，坐标尺度仍以全量评分议题为准，
-    过滤视图与完整图同轴同象限；分类直接取评估结果自带 materiality（权威解析结果），不在此重算。
-    过滤后无评分议题时渲染空矩阵（仅象限底色与坐标轴），不视为错误。
+    The scale is derived from all scored topics. A filter changes only the plotted topics,
+    and the default Word path renders every scored topic.
     """
     scored = [topic for topic in assessment.topics if topic.determination == "scored"]
     if not scored:
         raise ValueError("评估无议题，无法渲染双重重要性矩阵图")
-    if visible_materialities is None:
-        topics = scored
-    else:
-        topics = [topic for topic in scored if topic.materiality in visible_materialities]
-
+    shown = [topic for topic in scored if visible_materialities is None or topic.materiality in visible_materialities]
     th = threshold or assessment.threshold or DEFAULT_THRESHOLD
     tf, ti = float(th.financial), float(th.impact)
-    fins = [float(t.financialScore) for t in scored]
-    imps = [float(t.impactScore) for t in scored]
-    pts = [(float(t.financialScore), float(t.impactScore)) for t in topics]
-
-    # 对称半径：十字（阈值）落几何中心、四象限等面积；贴合数据跨度（留边距）使点充分散布，
-    # 极小跨度时兜底避免坐标塌缩；据此各点落入其所属象限。
-    max_dist = max([abs(f - tf) for f in fins] + [abs(i - ti) for i in imps])
-    radius = max(max_dist * 1.18, 0.5)
+    radius = max(
+        0.5,
+        *(abs(topic.financialScore - tf) for topic in scored),
+        *(abs(topic.impactScore - ti) for topic in scored),
+    ) * 1.18
     lo_f, hi_f, lo_i, hi_i = tf - radius, tf + radius, ti - radius, ti + radius
 
-    fig, ax = plt.subplots(figsize=(7.6, 7.6))
-    # 四象限底色：右上（双高）最深 → 左下最浅，以深浅表达重要性递减。
-    for x0, y0, width, height, alpha in (
-        (tf, ti, hi_f - tf, hi_i - ti, 0.50),
-        (lo_f, ti, tf - lo_f, hi_i - ti, 0.28),
-        (tf, lo_i, hi_f - tf, ti - lo_i, 0.30),
-        (lo_f, lo_i, tf - lo_f, ti - lo_i, 0.10),
-    ):
-        ax.add_patch(Rectangle((x0, y0), width, height, facecolor=_QUADRANT_BLUE, alpha=alpha, linewidth=0))
+    figure = Figure(figsize=(6.4, 4.0), dpi=145, facecolor="white")
+    canvas = FigureCanvasAgg(figure)
+    ax = figure.subplots()
+    figure.subplots_adjust(left=0.085, right=0.968, bottom=0.17, top=0.90)
+    ax.set(xlim=(lo_f, hi_f), ylim=(lo_i, hi_i))
+    for kind, x, y in (("impact", lo_f, ti), ("dual", tf, ti), ("non", lo_f, lo_i), ("financial", tf, lo_i)):
+        ax.add_patch(Rectangle((x, y), radius, radius, facecolor=_MATRIX_COLORS["quadrants"][kind], linewidth=0, zorder=0))
 
-    ax.scatter(
-        [f for f, _ in pts],
-        [i for _, i in pts],
-        s=45,
-        color=_DOT_PURPLE,
-        zorder=3,
-        edgecolors="white",
-        linewidths=0.8,
+    scale = load_package_contract(package).assessmentScoreScale
+    maximum = float(scale.maximum) if scale is not None else max(
+        tf, ti, *(max(topic.financialScore, topic.impactScore) for topic in scored),
     )
-    registry = load_topic_contract(package)
-    texts = [
-        ax.text(
-            f,
-            i,
-            registry.assessmentTopicsById[topic.assessmentTopicId].name,
-            fontsize=10,
-            color=_LABEL_GRAY,
-            zorder=5,
-        )
-        for topic, (f, i) in zip(topics, pts)
-    ]
+    ax.set_xticks(_score_ticks(tf, radius, maximum, ax.bbox.width))
+    ax.set_yticks(_score_ticks(ti, radius, maximum, ax.bbox.height))
+    ax.tick_params(colors=_AXIS, labelsize=9, length=0, pad=6)
+    for axis, line in ((ax.xaxis, tf), (ax.yaxis, ti)):
+        ticks = axis.get_majorticklocs()
+        axis.set_ticklabels([f"{value:g}" for value in ticks])
+        for label, value in zip(axis.get_ticklabels(), ticks):
+            if value == line:
+                label.set_color(_INK)
+                label.set_fontweight("bold")
 
-    ax.set_xlim(lo_f, hi_f)
-    ax.set_ylim(lo_i, hi_i)
-    ax.set_xticks([])
-    ax.set_yticks([])
-    for spine in ax.spines.values():
-        spine.set_visible(False)
-
-    # 绿色箭头坐标轴（自左下角向右、向上）。
-    ax.annotate("", xy=(hi_f, lo_i), xytext=(lo_f, lo_i),
-                arrowprops=dict(arrowstyle="-|>", color=_AXIS_GREEN, lw=2.2, mutation_scale=22))
-    ax.annotate("", xy=(lo_f, hi_i), xytext=(lo_f, lo_i),
-                arrowprops=dict(arrowstyle="-|>", color=_AXIS_GREEN, lw=2.2, mutation_scale=22))
+    ax.set_axisbelow(True)
+    ax.grid(color=_GRID, linewidth=0.65)
+    ax.axvline(tf, color=_AXIS, linewidth=0.8, linestyle=(0, (4, 4)), zorder=2)
+    ax.axhline(ti, color=_AXIS, linewidth=0.8, linestyle=(0, (4, 4)), zorder=2)
+    for side, spine in ax.spines.items():
+        spine.set_visible(side in {"bottom", "left"})
+        spine.set_color("#C7CCC6")
+        spine.set_linewidth(0.8)
     axes = assessment_vocabulary(package).materialityAxes
-    ax.set_xlabel(axes.financial, fontsize=12, labelpad=12)
-    ax.set_ylabel(axes.impact, fontsize=12, labelpad=12)
+    ax.text(0, 1.05, axes.impact, transform=ax.transAxes, color=_INK, fontsize=10.5)
+    ax.text(1, -0.15, axes.financial, transform=ax.transAxes, color=_INK, fontsize=10.5, ha="right")
 
-    # 自动避让标签 + 引线；约束在坐标区内，避免标签压轴或出象限。
-    _spread_labels(fig, ax, texts, pts, bounds=(lo_f, hi_f, lo_i, hi_i))
+    registry = load_topic_contract(package).assessmentTopicsById
+    names_at: dict[tuple[float, float], list[str]] = defaultdict(list)
+    for topic in shown:
+        names_at[float(topic.financialScore), float(topic.impactScore)].append(registry[topic.assessmentTopicId].name)
+    ax.scatter(
+        [topic.financialScore for topic in shown], [topic.impactScore for topic in shown],
+        s=38, color=[_MATRIX_COLORS["priorityPoint" if topic.materiality == "dual" else "point"] for topic in shown],
+        edgecolors="white", linewidths=1.15, zorder=4,
+    )
+    overflow = _label_points(canvas, ax, names_at)
 
-    buf = BytesIO()
-    fig.savefig(buf, format="png", dpi=150, bbox_inches="tight", transparent=True)
-    plt.close(fig)
-    return buf.getvalue()
+    png = BytesIO()
+    figure.savefig(png, format="png", dpi=230, bbox_inches="tight" if overflow else None)
+    return png.getvalue()
 
 
-def _spread_labels(fig, ax, texts, pts, *, bounds: tuple[float, float, float, float]) -> None:
-    """把重叠的议题标签沿纵向推开，并为移动过的标签补一条引线。
+def _label_points(canvas: FigureCanvasAgg, ax: Axes, names: dict[tuple[float, float], list[str]]) -> bool:
+    """Measure each label, place it near its actual point and use an exterior margin when crowded."""
+    if not names:
+        return False
+    canvas.draw()
+    renderer = canvas.get_renderer()
+    bounds = ax.bbox.padded(-5)
+    coordinates = {point: ax.transData.transform(point) for point in names}
+    occupied = [Bbox.from_bounds(x - 7, y - 7, 14, 14) for x, y in coordinates.values()]
+    inverse = ax.transData.inverted()
+    margin_top = bounds.y1
+    for point in sorted(names, key=lambda position: (-position[1], position[0])):
+        x, y = coordinates[point]
+        label = ax.text(*point, "\n".join(names[point]), color=_INK, fontsize=9.6, va="bottom",
+                        linespacing=1.2, zorder=5, path_effects=[patheffects.withStroke(linewidth=2, foreground="white")])
+        extent = label.get_window_extent(renderer=renderer)
+        width, height = extent.width, extent.height
+        box = _nearby_label(x, y, width, height, bounds, occupied)
+        if box is None:
+            box = Bbox.from_bounds(bounds.x1 + 21, margin_top - height, width, height)
+            margin_top = box.y0 - 7
+        occupied.append(box.padded(2))
+        label.set_position(inverse.transform((box.x0, box.y0)))
+        anchor_x, anchor_y = inverse.transform((min(max(x, box.x0), box.x1), min(max(y, box.y0), box.y1)))
+        ax.plot([point[0], anchor_x], [point[1], anchor_y], color=_LEADER, linewidth=0.5, clip_on=False, zorder=3)
+    return margin_top != bounds.y1
 
-    自己做而不用 adjustText：后者只有 100 KB，却依赖 scipy——为一张图的标签排布
-    拖进 70 MB 科学计算库，是整个依赖树里体积与价值最失衡的一处。这里用像素空间的
-    迭代位移达到同类效果：取 matplotlib 自己的文本范围（无需额外依赖），逐轮把相撞的
-    标签上下推开，越界则夹回坐标区内。
 
-    与 adjustText 的差别诚实说明：它是力导向迭代、收敛更好；此处以纵向位移为主、
-    横向重叠时补一点错列，极密集时排布略逊。对二十余个议题的矩阵图实测足够。
-    """
-
-    if not texts:
-        return
-
-    lo_f, hi_f, lo_i, hi_i = bounds
-    # 文本范围要等渲染器就位才准；此处强制一次绘制，取得真实像素外框。
-    fig.canvas.draw()
-    renderer = fig.canvas.get_renderer()
-
-    def extent(text):
-        return text.get_window_extent(renderer=renderer)
-
-    pad = 2.0  # 像素；两标签之间至少留出的空隙
-    for _ in range(60):
-        boxes = [extent(t) for t in texts]
-        order = sorted(range(len(texts)), key=lambda k: boxes[k].y0)
-        moved = False
-        for a_index, b_index in zip(order, order[1:]):
-            a, b = boxes[a_index], boxes[b_index]
-            overlap_y = (a.y1 + pad) - b.y0
-            if overlap_y <= 0 or a.x1 <= b.x0 or b.x1 <= a.x0:
-                continue  # 纵向不相撞，或横向本就错开
-            shift = overlap_y / 2.0
-            # 横向重叠越多，纵向推开越吃力；此时同时给一点横向位移，让两条标签错列。
-            overlap_x = min(a.x1, b.x1) - max(a.x0, b.x0)
-            nudge_x = overlap_x / 4.0 if overlap_x > 0 else 0.0
-            for index, direction in ((a_index, -1.0), (b_index, 1.0)):
-                x_data, y_data = texts[index].get_position()
-                x_pixel, y_pixel = ax.transData.transform((x_data, y_data))
-                x_new, y_new = ax.transData.inverted().transform(
-                    (x_pixel + direction * nudge_x, y_pixel + direction * shift)
-                )
-                texts[index].set_position(
-                    (min(max(x_new, lo_f), hi_f), min(max(y_new, lo_i), hi_i))
-                )
-            moved = True
-        if not moved:
-            break
-
-    # 标签被推离原点时补引线；未移动的不画，避免图上出现零长线段。
-    for text, (x_point, y_point) in zip(texts, pts):
-        x_label, y_label = text.get_position()
-        if abs(y_label - y_point) < (hi_i - lo_i) * 0.004:
-            continue
-        ax.annotate(
-            "",
-            xy=(x_point, y_point),
-            xytext=(x_label, y_label),
-            arrowprops=dict(arrowstyle="-", color=_LEADER_GRAY, lw=0.6),
-            zorder=4,
-        )
+def _nearby_label(
+    x: float, y: float, width: float, height: float, bounds: Bbox, occupied: list[Bbox],
+) -> Bbox | None:
+    if width > bounds.width or height > bounds.height:
+        return None
+    for gap in (11, 22, 38, 58, 86, 119):
+        for left, top in (
+            (x + gap, y - height / 2), (x - gap - width, y - height / 2),
+            (x - width / 2, y + gap), (x - width / 2, y - gap - height),
+            (x + gap, y + gap), (x - gap - width, y - gap - height),
+            (x - gap - width, y + gap), (x + gap, y - gap - height),
+        ):
+            box = Bbox.from_bounds(min(max(left, bounds.x0), bounds.x1 - width),
+                                   min(max(top, bounds.y0), bounds.y1 - height), width, height)
+            if not any(box.overlaps(other) for other in occupied):
+                return box
+    return None

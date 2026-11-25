@@ -1,0 +1,10 @@
+{
+  "quadrants": {
+    "dual": "#DAE8DA",
+    "impact": "#EBF0E7",
+    "financial": "#F1EBDD",
+    "non": "#F7F5EF"
+  },
+  "priorityPoint": "#234B37",
+  "point": "#50584D"
+}

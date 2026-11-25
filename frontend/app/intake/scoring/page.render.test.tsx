@@ -18,6 +18,7 @@ vi.mock("@/lib/app-context", () => ({
     // 分类名是包资产：真实 useApp() 保证 report 非空（AppProvider 在 report 为空时
     // 直接渲染错误页），此处补齐 assessmentVocabulary 才是真实形态。
     report: {
+      sections: [],
       assessmentVocabulary: {
         materiality: { dual: "双重重要性", impact: "影响重要性", financial: "财务重要性", non: "非重要性" },
         materialityAxes: { financial: "财务重要性", impact: "影响重要性" },
@@ -38,10 +39,6 @@ vi.mock("@/lib/active-report-scope", () => ({
     collectsMaterialityAssessment: true,
     allowedMetricKeys: [],
   }),
-}));
-
-vi.mock("@/components/editor/matrix-image", () => ({
-  MatrixImage: () => null,
 }));
 
 const assessmentFixture = {

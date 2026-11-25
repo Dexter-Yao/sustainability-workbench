@@ -3,8 +3,8 @@
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 
-const fetchMatrixImage = vi.fn<(...args: unknown[]) => Promise<never>>();
-fetchMatrixImage.mockRejectedValue(new Error("no network in test"));
+const fetchMatrixImage = vi.fn<(...args: unknown[]) => Promise<Blob>>();
+fetchMatrixImage.mockResolvedValue(new Blob([], { type: "image/png" }));
 vi.mock("@/lib/api", () => ({ fetchMatrixImage: (...args: unknown[]) => fetchMatrixImage(...args) }));
 
 import { MatrixImage } from "./matrix-image";
@@ -25,12 +25,20 @@ afterEach(() => {
 });
 
 it("全分类隐藏时占位且不发请求", () => {
-  render(<MatrixImage assessment={assessment} visibleMaterialities={[]} />);
+  render(<MatrixImage assessment={assessment} reportProfileId="hkex_en@1" visibleMaterialities={[]} />);
   expect(screen.getByText(/已隐藏全部分类/)).toBeTruthy();
   expect(fetchMatrixImage).not.toHaveBeenCalled();
 });
 
-it("过滤参数透传后端渲染", async () => {
-  render(<MatrixImage assessment={assessment} visibleMaterialities={["dual"]} />);
-  await waitFor(() => expect(fetchMatrixImage).toHaveBeenCalledWith(assessment, ["dual"]));
+it("按当前报告配置和筛选项渲染，并用报告图题标注图片", async () => {
+  render(
+    <MatrixImage
+      assessment={assessment}
+      reportProfileId="hkex_en@1"
+      visibleMaterialities={["dual"]}
+      caption="Materiality matrix"
+    />,
+  );
+  await waitFor(() => expect(fetchMatrixImage).toHaveBeenCalledWith(assessment, "hkex_en@1", ["dual"]));
+  expect(await screen.findByRole("img", { name: "Materiality matrix" })).toBeTruthy();
 });

@@ -31,7 +31,7 @@ import { intakeStepKey } from "@/lib/intake-steps";
 import { stepLabel } from "@/lib/i18n/intake-step-copy";
 import { interpolate } from "@/lib/i18n/dictionary";
 import { useT } from "@/lib/i18n/locale-context";
-import { DEFAULT_THRESHOLD } from "@/lib/assessment";
+import { DEFAULT_THRESHOLD, MATRIX_IMAGE_BLOCK_ID } from "@/lib/assessment";
 import { assessmentUploadMessage, type AssessmentUploadMessage } from "@/lib/assessment-upload-message";
 import { finalizeDecimalDraft, isNumericDraft, normalizeDecimalPaste } from "@/lib/input-validation";
 import { materialityScoreGuidance, parseMaterialityScore } from "@/lib/materiality-score";
@@ -41,6 +41,7 @@ import type {
   ResolvedAssessmentResponse,
   ResolvedAssessmentTopicResponse,
 } from "@/lib/report-api.generated";
+import { findBlock } from "@/lib/report-mutations";
 import type {
   Materiality,
   MaterialityThreshold,
@@ -50,7 +51,7 @@ import type {
 import { useStructuredAutosave } from "@/lib/use-structured-autosave";
 
 import { draftScores, type ScoreDraft } from "./draft-scores";
-import { classifyPreviewMateriality, MaterialityMatrix, QUAD_FILL_OPACITY } from "./matrix";
+import { classifyPreviewMateriality, MaterialityMatrix, QUADRANT_COLORS } from "./matrix";
 
 const ACCEPT = ".xlsx";
 /**
@@ -74,14 +75,6 @@ const MAT_COLOR: Record<Materiality, string> = {
   non: "var(--muted-foreground)",
 };
 const MAT_ORDER: Materiality[] = ["dual", "impact", "financial", "non"];
-// 象限图例色阶由矩阵画布的同一份透明度派生（design.md §3.2.1），不另抄一份数值——
-// 图例解释的就是画布上的底色，两处失配即缺陷。
-const QUAD_SWATCH: Record<Materiality, string> = Object.fromEntries(
-  MAT_ORDER.map((materiality) => [
-    materiality,
-    `color-mix(in srgb, var(--chart-quadrant) ${QUAD_FILL_OPACITY[materiality] * 100}%, transparent)`,
-  ]),
-) as Record<Materiality, string>;
 
 const numInputBase: CSSProperties = {
   padding: "7px 8px",
@@ -156,6 +149,10 @@ export default function IntakeScoringPage() {
     financial: report.assessmentVocabulary?.materialityAxes.financial ?? "",
     impact: report.assessmentVocabulary?.materialityAxes.impact ?? "",
   };
+  const matrixCaption = findBlock(report, MATRIX_IMAGE_BLOCK_ID)?.image?.caption;
+  const matrixTitle = matrixCaption ?? t.scoring.matrixHeading;
+  const financialThresholdLabel = interpolate(t.scoring.axisThreshold, { axis: axisLabels.financial });
+  const impactThresholdLabel = interpolate(t.scoring.axisThreshold, { axis: axisLabels.impact });
   const scope = activeReportScope(activeReportCapabilities);
   const [input, setInput] = useState<AssessmentInputResponse | null>(null);
   const [draft, setDraft] = useState<ScoreDraft>({});
@@ -606,11 +603,11 @@ export default function IntakeScoringPage() {
       >
         <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
           <span style={{ fontSize: "var(--text-label-size)", fontWeight: "var(--font-weight-medium)" as CSSProperties["fontWeight"], color: "var(--foreground)" }}>
-            {t.scoring.financialThreshold}
+            {financialThresholdLabel}
           </span>
           <Hint content={materialityHint(report, "financial")} />
           <input
-            aria-label={t.scoring.financialThresholdAria}
+            aria-label={financialThresholdLabel}
             style={{ ...numInputBase, width: 56, border: fieldControlBorder(thresholdDraft.financial.trim() !== "") }}
             inputMode="decimal"
             value={thresholdDraft.financial}
@@ -627,11 +624,11 @@ export default function IntakeScoringPage() {
         </div>
         <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
           <span style={{ fontSize: "var(--text-label-size)", fontWeight: "var(--font-weight-medium)" as CSSProperties["fontWeight"], color: "var(--foreground)" }}>
-            {t.scoring.impactThreshold}
+            {impactThresholdLabel}
           </span>
           <Hint content={materialityHint(report, "impact")} />
           <input
-            aria-label={t.scoring.impactThresholdAria}
+            aria-label={impactThresholdLabel}
             style={{ ...numInputBase, width: 56, border: fieldControlBorder(thresholdDraft.impact.trim() !== "") }}
             inputMode="decimal"
             value={thresholdDraft.impact}
@@ -778,7 +775,7 @@ export default function IntakeScoringPage() {
               id="scoring-matrix-title"
               style={{ margin: 0, fontSize: "var(--text-section-size)", fontWeight: "var(--font-weight-semibold)" as CSSProperties["fontWeight"], color: "var(--foreground)" }}
             >
-              {t.scoring.matrixHeading}
+              {matrixTitle}
             </h2>
             <span role="status" style={{ fontSize: "var(--text-supporting-size)", color: "var(--muted-foreground)" }}>
               {locallyComplete
@@ -788,12 +785,9 @@ export default function IntakeScoringPage() {
                 : interpolate(t.scoring.matrixScored, { done: previewTopics.length, total: totalTopics })}
             </span>
           </div>
-          {/* 面板内左图右例：堆叠后面板独占整幅宽度，而 SVG 上限 480px、图例是窄清单，
-              并排即可各取所需，不让任何一侧拉伸到失衡。 */}
           <div className="gs-scoring-matrix-body">
-          <div style={{ marginTop: 12, maxWidth: 360 }}>
-            {/* 交互预览用前端 SVG：图例切换与阈值调整即时反映；导出与工作台块预览仍用后端渲染源。 */}
             <MaterialityMatrix
+              title={matrixTitle}
               axisLabels={axisLabels}
               topics={previewTopics}
               threshold={threshold}
@@ -801,71 +795,27 @@ export default function IntakeScoringPage() {
               topicNames={topicNames}
               scoreMax={input?.score_scale.maximum}
             />
-          </div>
-          <div style={{ marginTop: 14 }}>
-            {MAT_ORDER.map((materiality) => {
-              const shown = visibleMats.has(materiality);
-              return (
-                <button
-                  key={materiality}
-                  type="button"
-                  aria-pressed={shown}
-                  onClick={() => toggleMateriality(materiality)}
-                  style={{
-                    display: "block",
-                    width: "100%",
-                    border: "none",
-                    background: "transparent",
-                    cursor: "pointer",
-                    padding: "4px 6px",
-                    borderRadius: "var(--radius-control)",
-                    opacity: shown ? 1 : 0.45,
-                    textAlign: "left",
-                  }}
-                >
-                  <span style={{ display: "flex", alignItems: "center", gap: 8, fontSize: "var(--text-label-size)" }}>
-                    <span
-                      aria-hidden
-                      style={{
-                        width: 10,
-                        height: 10,
-                        flex: "none",
-                        borderRadius: 2,
-                        background: QUAD_SWATCH[materiality],
-                        border: "1px solid var(--border-strong)",
-                      }}
-                    />
-                    <span style={{ color: MAT_COLOR[materiality], marginRight: "auto" }}>{matLabels[materiality]}</span>
+            <div className="gs-scoring-matrix-legend">
+              <div className="gs-scoring-matrix-filters" role="group" aria-label={t.scoring.matrixFilter}>
+                {MAT_ORDER.map((materiality) => (
+                  <button
+                    key={materiality}
+                    type="button"
+                    aria-pressed={visibleMats.has(materiality)}
+                    onClick={() => toggleMateriality(materiality)}
+                  >
+                    <span aria-hidden="true" className="gs-matrix-swatch" style={{ backgroundColor: QUADRANT_COLORS[materiality] }} />
+                    <span>{matLabels[materiality]}</span>
                     <strong>{previewCountOf(materiality)}</strong>
-                  </span>
-                  <span style={{ display: "block", paddingLeft: 18, fontSize: "var(--text-overline-size)", color: "var(--muted-foreground)" }}>
-                    {t.scoring.materialityDesc[materiality]}
-                  </span>
+                  </button>
+                ))}
+              </div>
+              {isFiltered && (
+                <button className="gs-matrix-reset" type="button" onClick={() => setVisibleMats(new Set(MAT_ORDER))}>
+                  {t.scoring.legendFullResult}
                 </button>
-              );
-            })}
-            <button
-              type="button"
-              onClick={() => setVisibleMats(new Set(MAT_ORDER))}
-              disabled={!isFiltered}
-              style={{
-                display: "flex",
-                width: "100%",
-                padding: "5px 6px",
-                border: "none",
-                background: "transparent",
-                color: "var(--muted-foreground)",
-                fontSize: "var(--text-label-size)",
-                cursor: isFiltered ? "pointer" : "default",
-              }}
-            >
-              <span style={{ marginRight: "auto" }}>{t.scoring.legendFullResult}</span>
-              <span>{previewTopics.length}</span>
-            </button>
-            <p style={{ margin: "6px 6px 0", fontSize: "var(--text-overline-size)", color: "var(--muted-foreground)", lineHeight: 1.6 }}>
-              {t.scoring.legendHint}
-            </p>
-          </div>
+              )}
+            </div>
           </div>
           {locallyComplete && input?.resolved ? (
             <>
@@ -876,7 +826,7 @@ export default function IntakeScoringPage() {
               >
                 {t.scoring.completionPrefix}{completionSummary(input.resolved.counts, matLabels)}
                 {fixedCount ? interpolate(t.scoring.legendFixedSuffix, { count: fixedCount }) : ""}。
-                {t.scoring.matrixEnterSection}
+                {matrixCaption ? t.scoring.matrixIncludedInReport : null}
               </p>
               <div style={{ marginTop: 12 }}>
                 {sortedTopics.map((topic) => <ResultRow key={topic.assessmentTopicId} topic={topic} labels={matLabels} />)}

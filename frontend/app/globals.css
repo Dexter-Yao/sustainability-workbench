@@ -39,9 +39,6 @@
   --ai: #6a55c8;
   --ai-subtle: #ece9fa;
 
-  /* 双重重要性矩阵象限底色（与后端 matrix_chart._QUADRANT_BLUE 同值；图例色阶经 color-mix 派生） */
-  --chart-quadrant: #3d7cc9;
-
   /* 次级正文（比 --foreground 浅、比 --muted-foreground 深；图表/表格说明、tooltip 深字。design.md §2.1） */
   --foreground-secondary: #3c443e;
 
@@ -162,16 +159,93 @@ textarea:focus-visible,
 }
 .gs-scoring-matrix-body {
   display: grid;
-  /* 矩阵在评分表正上方，尺寸克制（360px）——它是随填写更新的参考图，
-     不该占满首屏把真正的任务（22 个议题的输入）挤到折线以下。图例并排在右。 */
-  grid-template-columns: minmax(0, 360px) minmax(220px, 1fr);
-  gap: 24px;
+  grid-template-columns: minmax(0, 440px) minmax(192px, 260px);
+  justify-content: space-between;
+  column-gap: 28px;
+  row-gap: 12px;
+  margin-block-start: 16px;
   align-items: start;
 }
+.gs-scoring-matrix-legend {
+  padding-block-start: 14px;
+}
+.gs-scoring-matrix-filters {
+  display: grid;
+  gap: 4px;
+}
+.gs-scoring-matrix-filters button {
+  display: grid;
+  grid-template-columns: 12px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 9px;
+  padding: 8px 9px;
+  text-align: start;
+  font-size: var(--text-label-size);
+  border: 1px solid transparent;
+  border-radius: var(--radius-control);
+  color: var(--foreground-secondary);
+  cursor: pointer;
+}
+.gs-scoring-matrix-filters button:hover {
+  background: var(--surface);
+}
+.gs-scoring-matrix-filters button[aria-pressed="false"] {
+  color: var(--muted-foreground);
+  border-color: var(--border);
+}
+.gs-scoring-matrix-filters button[aria-pressed="false"] span:nth-child(2) {
+  text-decoration: line-through;
+}
+.gs-scoring-matrix-filters strong {
+  font-variant-numeric: tabular-nums;
+}
+.gs-matrix-swatch {
+  width: 12px;
+  height: 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: 2px;
+}
+.gs-matrix-reset {
+  margin: 6px 9px 0;
+  font-size: var(--text-supporting-size);
+  color: var(--accent-hover);
+  text-decoration: underline;
+  cursor: pointer;
+}
+.gs-matrix-plot svg { display: block; }
+.gs-matrix-axis { stroke: var(--border-strong); }
+.gs-matrix-gridline { stroke: var(--border); }
+.gs-matrix-threshold { stroke: var(--muted-foreground); stroke-dasharray: 4 4; }
+.gs-matrix-tick, .gs-matrix-threshold-text { font-size: 12px; fill: var(--muted-foreground); }
+.gs-matrix-threshold-text { fill: var(--foreground-secondary); font-weight: 600; }
+.gs-matrix-axis-title { font-size: 13px; fill: var(--foreground-secondary); }
+.gs-matrix-label {
+  fill: var(--foreground-secondary);
+  stroke: var(--background);
+  stroke-width: 2px;
+  stroke-linejoin: round;
+  paint-order: stroke;
+}
+.gs-matrix-dot { stroke: var(--background); stroke-width: 1.5; }
+.gs-matrix-point { cursor: pointer; transition: opacity .18s ease; }
+.gs-matrix-point[data-shown="false"] { opacity: .16; pointer-events: none; }
+.gs-matrix-point[data-inspected="true"] .gs-matrix-dot { stroke: var(--accent-hover); stroke-width: 2; }
+.gs-matrix-detail {
+  min-block-size: 44px;
+  margin-inline-start: 8%;
+  padding: 7px 0;
+  border-block-start: 1px solid var(--border);
+  font-size: var(--text-supporting-size);
+  color: var(--muted-foreground);
+  overflow-wrap: anywhere;
+}
+.gs-matrix-detail strong { display: block; color: var(--foreground-secondary); }
 @media (max-width: 720px) {
   .gs-scoring-matrix-body {
     grid-template-columns: minmax(0, 1fr);
   }
+  .gs-scoring-matrix-legend { padding-block-start: 0; }
+  .gs-scoring-matrix-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 .gs-scoring-matrix-panel {
   /* 堆叠布局下矩阵在正常流中，不再 sticky：它已在评分表正上方，
@@ -257,6 +331,7 @@ dialog[open] {
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .gs-matrix-point { transition: none; }
   .gs-status-pulse,
   .gs-skeleton,
   .gs-coach-halo,

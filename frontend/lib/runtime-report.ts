@@ -15,10 +15,11 @@ export async function restoreRuntimeReport(
   expectedContractVersion?: string,
   reportId?: string,
 ): Promise<Report> {
-  const reportWithFacts = applyStoredStateToTemplate(template, state);
+  const reportWithFacts = { ...applyStoredStateToTemplate(template, state), assessment: null };
   const planned = reportId
     ? await plan(reportWithFacts, expectedContractVersion, reportId)
     : await plan(reportWithFacts, expectedContractVersion);
+  // The snapshot supplies user inputs. Keep the planner's resolved assessment on the report.
   const restored = applyStoredStateToTemplate(planned.report, state);
   return {
     ...restored,

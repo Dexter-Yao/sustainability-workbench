@@ -1,6 +1,6 @@
 // ABOUTME: 评分页分类图例交互回归：图例为视图级过滤（计数随当前预览散点，完成后与权威值一致），矩阵是前端 SVG 即时预览——
 // ABOUTME: 被隐藏分类的散点淡出保位（data-shown=false）而非移除，清单同步过滤，完整结果恢复全显。
-// ABOUTME: 并锁住四象限底色（design.md §3.2.1）：四档透明度齐备且常驻，过滤只作用于散点不删减象限。
+// ABOUTME(en): The plot and legend share the four quadrant colors. Filtering only changes the points.
 // @vitest-environment happy-dom
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -16,15 +16,16 @@ vi.mock("@/lib/app-context", () => ({
     // 分类名是包资产：真实 useApp() 保证 report 非空（AppProvider 在 report 为空时
     // 直接渲染错误页），此处补齐 assessmentVocabulary 才是真实形态。
     report: {
+      sections: [{ blocks: [{ id: "sm.matrix_image", image: { caption: "重要性議題矩陣" } }] }],
       assessmentVocabulary: {
-        materiality: { dual: "双重重要性", impact: "影响重要性", financial: "财务重要性", non: "非重要性" },
-        materialityAxes: { financial: "财务重要性", impact: "影响重要性" },
+        materiality: { dual: "高度重要", impact: "對持份者重要", financial: "對業務重要", non: "一般關注" },
+        materialityAxes: { financial: "對業務的重要性", impact: "對持份者的重要性" },
         iroKind: { impact: "影响", risk: "风险", opportunity: "机遇", risk_opportunity: "风险与机遇" },
         impactClass: { actual_positive: "实际正面影响", potential_positive: "潜在正面影响", potential_negative: "潜在负面影响" },
       },
     },
     activeReportId: "report-1",
-    activeReportCapabilities: { report_profile_id: "sse_zh_hans@1" },
+    activeReportCapabilities: { report_profile_id: "hkex_zh_hant@1" },
     applyAuthoritativeReportState: vi.fn().mockResolvedValue(undefined),
     applyServerReportUpdate: vi.fn(),
   }),
@@ -78,7 +79,9 @@ vi.mock("@/lib/api", () => ({
 }));
 
 import IntakeScoringPage from "./page";
-import { QUAD_FILL_OPACITY } from "./matrix";
+import { QUADRANT_COLORS } from "./matrix";
+
+const MATRIX_TITLE = "重要性議題矩陣";
 
 afterEach(cleanup);
 
@@ -90,20 +93,20 @@ function pointShown(topicId: string): string | null {
 describe("评分页分类图例交互", () => {
   it("默认全显：矩阵散点全部可见、清单完整", async () => {
     render(<IntakeScoringPage />);
-    await screen.findByRole("img", { name: "双重重要性议题矩阵" });
+    await screen.findByRole("group", { name: MATRIX_TITLE });
     expect(pointShown("t1")).toBe("true");
     expect(pointShown("t4")).toBe("true");
     // 清单行与在线表单行各一处。
     expect(screen.getAllByText("议题一").length).toBeGreaterThanOrEqual(2);
-    expect(screen.getByRole("button", { name: /双重重要/ }).getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByRole("button", { name: /高度重要/ }).getAttribute("aria-pressed")).toBe("true");
   });
 
   it("点击图例即时淡出对应散点并过滤清单，完整结果恢复全显", async () => {
     render(<IntakeScoringPage />);
-    await screen.findByRole("img", { name: "双重重要性议题矩阵" });
+    await screen.findByRole("group", { name: MATRIX_TITLE });
 
     await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: /双重重要/ }));
+      fireEvent.click(screen.getByRole("button", { name: /高度重要/ }));
     });
     // 散点淡出保位（仍在 DOM），不发网络请求、不换图。
     expect(pointShown("t1")).toBe("false");
@@ -111,7 +114,7 @@ describe("评分页分类图例交互", () => {
     // 清单行（span）隐藏，表单行保留。
     expect(screen.queryByText("议题一", { selector: "span" })).toBeNull();
     expect(screen.getByText("议题二", { selector: "span" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: /双重重要/ }).getAttribute("aria-pressed")).toBe("false");
+    expect(screen.getByRole("button", { name: /高度重要/ }).getAttribute("aria-pressed")).toBe("false");
 
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: /完整结果/ }));
@@ -120,46 +123,48 @@ describe("评分页分类图例交互", () => {
     expect(screen.getByText("议题一", { selector: "span" })).toBeTruthy();
   });
 
-  it("可见散点较少时就地标注官方议题名", async () => {
+  it("图题、坐标轴、阈值和散点使用港交所繁中包词汇", async () => {
     render(<IntakeScoringPage />);
-    await screen.findByRole("img", { name: "双重重要性议题矩阵" });
-    // 4 个散点 ≤ 标注上限：SVG 内出现议题名文本标注。
-    const matrix = screen.getByRole("img", { name: "双重重要性议题矩阵" });
-    expect(matrix.textContent).toContain("议题一");
+    const matrix = await screen.findByRole("group", { name: MATRIX_TITLE });
+    expect(screen.getByRole("heading", { name: MATRIX_TITLE })).toBeTruthy();
+    expect([...matrix.querySelectorAll(".gs-matrix-axis-title")].map((axis) => axis.textContent))
+      .toEqual(["對持份者的重要性", "對業務的重要性"]);
+    expect(matrix.querySelector("desc")?.textContent).toContain("對業務的重要性 4");
+    expect(screen.getByRole("textbox", { name: "對業務的重要性阈值" })).toBeTruthy();
+    expect(matrix.querySelector('[data-topic-id="t1"]')?.getAttribute("aria-label")).toContain("议题一");
   });
 });
 
-/**
- * 四象限底色若在前端 SVG 中丢失（只剩右上一块淡绿）而图例仍展示底色色阶，
- * 图例就在解释画布上不存在的编码。以下用例锁住 design.md §3.2.1 的两条不变量。
- */
 describe("矩阵四象限底色", () => {
   function quadrant(materiality: string): SVGRectElement | null {
     return document.querySelector(`[data-quadrant="${materiality}"]`);
   }
 
-  it("四个象限底色齐备，取 --chart-quadrant 的四档透明度", async () => {
+  it("四个象限使用与图例一致的底色", async () => {
     render(<IntakeScoringPage />);
-    await screen.findByRole("img", { name: "双重重要性议题矩阵" });
+    await screen.findByRole("group", { name: MATRIX_TITLE });
 
-    for (const [materiality, opacity] of Object.entries(QUAD_FILL_OPACITY)) {
+    expect(new Set(Object.values(QUADRANT_COLORS)).size).toBe(4);
+    for (const [materiality, color] of Object.entries(QUADRANT_COLORS)) {
       const rect = quadrant(materiality);
       expect(rect, `缺少 ${materiality} 象限底色`).toBeTruthy();
-      expect(rect?.getAttribute("fill")).toBe("var(--chart-quadrant)");
-      expect(Number(rect?.getAttribute("fill-opacity"))).toBe(opacity);
+      expect(rect?.getAttribute("fill")).toBe(color);
       // 象限必须有实际面积，否则等同于没画。
       expect(Number(rect?.getAttribute("width"))).toBeGreaterThan(0);
       expect(Number(rect?.getAttribute("height"))).toBeGreaterThan(0);
     }
-    // 右上双重重要最深、左下非重要最浅，深浅表达重要性递减。
-    expect(QUAD_FILL_OPACITY.dual).toBeGreaterThan(QUAD_FILL_OPACITY.financial);
-    expect(QUAD_FILL_OPACITY.financial).toBeGreaterThan(QUAD_FILL_OPACITY.impact);
-    expect(QUAD_FILL_OPACITY.impact).toBeGreaterThan(QUAD_FILL_OPACITY.non);
+    const swatches = document.querySelectorAll<HTMLElement>(".gs-matrix-swatch");
+    const reference = document.createElement("span");
+    const expected = (["dual", "impact", "financial", "non"] as const).map((materiality) => {
+      reference.style.backgroundColor = QUADRANT_COLORS[materiality];
+      return reference.style.backgroundColor;
+    });
+    expect(Array.from(swatches, (element) => element.style.backgroundColor)).toEqual(expected);
   });
 
   it("四象限等面积：阈值十字落在几何中心", async () => {
     render(<IntakeScoringPage />);
-    await screen.findByRole("img", { name: "双重重要性议题矩阵" });
+    await screen.findByRole("group", { name: MATRIX_TITLE });
 
     const size = (materiality: string) => {
       const rect = quadrant(materiality);
@@ -175,16 +180,15 @@ describe("矩阵四象限底色", () => {
 
   it("象限底色常驻：图例过滤只淡出散点，不删减象限", async () => {
     render(<IntakeScoringPage />);
-    await screen.findByRole("img", { name: "双重重要性议题矩阵" });
+    await screen.findByRole("group", { name: MATRIX_TITLE });
 
     await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: /双重重要/ }));
+      fireEvent.click(screen.getByRole("button", { name: /高度重要/ }));
     });
     expect(pointShown("t1")).toBe("false");
-    // 散点淡出，但四个象限一个不少、透明度不变。
-    for (const [materiality, opacity] of Object.entries(QUAD_FILL_OPACITY)) {
+    for (const [materiality, color] of Object.entries(QUADRANT_COLORS)) {
       expect(quadrant(materiality), `过滤后丢失 ${materiality} 象限`).toBeTruthy();
-      expect(Number(quadrant(materiality)?.getAttribute("fill-opacity"))).toBe(opacity);
+      expect(quadrant(materiality)?.getAttribute("fill")).toBe(color);
     }
   });
 });

@@ -8,10 +8,11 @@ import { useEffect, type CSSProperties, type MouseEvent, type ReactNode } from "
 
 import { GsTableBlock } from "@/components/editor/gs-table";
 import { LayoutAssetFigure } from "@/components/editor/layout-asset-figure";
-import { MATRIX_IMAGE_BLOCK_ID, MatrixImage } from "@/components/editor/matrix-image";
+import { MatrixImage } from "@/components/editor/matrix-image";
 import { MetricSummaryImage } from "@/components/editor/metric-summary-image";
 import { StandardsClauseAnnotation } from "@/components/editor/standards-clause-annotation";
 import { useApp } from "@/lib/app-context";
+import { MATRIX_IMAGE_BLOCK_ID } from "@/lib/assessment";
 import type { AnnotationNode, HeadingNode, ImageNode, InlineNode, ParagraphNode, TableNode } from "@/lib/derive";
 import { useT } from "@/lib/i18n/locale-context";
 import { useLayoutAssetMetadata } from "@/lib/layout-asset-metadata-context";
@@ -276,7 +277,7 @@ export function TableBlock({ node }: { node: TableNode }) {
 export function ImageBlock({ node }: { node: ImageNode }) {
   const t = useT();
   const { blockById, report, selectedBlockId } = useReport();
-  const { activeReportId } = useApp();
+  const { activeReportId, activeReportProfileId } = useApp();
   const assetMetadata = useLayoutAssetMetadata();
   const block = blockById(node.blockId);
   const image = block?.image;
@@ -293,7 +294,14 @@ export function ImageBlock({ node }: { node: ImageNode }) {
       style={{ margin: "12px 0", ...(selected ? { background: "var(--accent-subtle)", borderRadius: 6, padding: "6px 10px" } : {}) }}
     >
       {node.blockId === MATRIX_IMAGE_BLOCK_ID ? (
-        <MatrixImage assessment={report.assessment} fallback={null} />
+        activeReportProfileId ? (
+          <MatrixImage
+            key={activeReportId}
+            assessment={report.assessment}
+            reportProfileId={activeReportProfileId}
+            caption={image?.caption}
+          />
+        ) : null
       ) : image?.derivedVisualization?.kind === "quantitative_metric_summary" ? (
         <MetricSummaryImage report={report} spec={image.derivedVisualization} fallback={null} />
       ) : layoutAssetIds?.length && activeReportId ? (

@@ -72,6 +72,7 @@ interface AppCtx {
   setReport: (updater: (r: Report) => Report) => void;
   /** 服务端模式下当前报告 id；本地开发模式为 null。生成调用据此关联生成证据。 */
   activeReportId: string | null;
+  activeReportProfileId: ServerReportState["report_profile_id"] | null;
   activeReportCapabilities: ServerReportState["capabilities"] | null;
   /** 立即持久化指定或当前快照，并同步本地已保存基线，供服务端原子生成建立乐观锁。 */
   persistNow: (snapshot?: Report) => Promise<number>;
@@ -264,12 +265,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
     () => null,
   );
   const [activeContractVersion, setActiveContractVersion] = useState<string | null>(null);
-  const [loadedReportCapabilities, setLoadedReportCapabilities] = useState<ServerReportState["capabilities"] | null>(null);
-  const [capabilitiesReportId, setCapabilitiesReportId] = useState<string | null>(null);
-  // 报告切换在 effect 重置前也必须 fail-closed，不能在一个 render 中把旧 Report 的范围交给新 Report。
-  const activeReportCapabilities = capabilitiesReportId === activeReportId
-    ? loadedReportCapabilities
-    : null;
+  const [loadedReportAccess, setLoadedReportAccess] = useState<{
+    reportId: string;
+    profileId: ServerReportState["report_profile_id"];
+    capabilities: ServerReportState["capabilities"];
+  } | null>(null);
+  // Bind the loaded profile and capabilities to the selected report, including during a switch.
+  const activeReportAccess = loadedReportAccess?.reportId === activeReportId ? loadedReportAccess : null;
+  const activeReportProfileId = activeReportAccess?.profileId ?? null;
+  const activeReportCapabilities = activeReportAccess?.capabilities ?? null;
 
   const hasSession = Boolean(auth.session);
 
@@ -311,8 +315,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       setSaveError(null);
       setLoadWarning(null);
       setActiveContractVersion(null);
-      setLoadedReportCapabilities(null);
-      setCapabilitiesReportId(null);
+      setLoadedReportAccess(null);
       // 4 个独立请求并行发起：运行时合同、服务端报告状态、定量指标目录（供 KPI 投影）、生成配置。
       // 各请求互不依赖输入，按现有分支顺序（合同 → 服务端状态/本地快照 → 定量投影 → 配置）处理结果，不改变错误语义。
       const [templateResult, serverStateResult, catalogResult, promptConfigResult] = await Promise.allSettled([
@@ -362,8 +365,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
       try {
         stateSeq.current = server.state_seq;
         setActiveContractVersion(server.contract_version);
-        setLoadedReportCapabilities(server.capabilities);
-        setCapabilitiesReportId(activeReportId);
+        setLoadedReportAccess({
+          reportId: reportIdForLoad, profileId: server.report_profile_id, capabilities: server.capabilities,
+        });
         const serverState = parseStoredReportState(JSON.stringify(server.state));
         authoritativeBaseline.current = serverState;
         r = await restoreRuntimeReport(
@@ -526,8 +530,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
       stateSeq.current = server.state_seq;
       firstSave.current = true;
       setActiveContractVersion(server.contract_version);
-      setLoadedReportCapabilities(server.capabilities);
-      setCapabilitiesReportId(activeReportId);
+      setLoadedReportAccess({
+        reportId: activeReportId, profileId: server.report_profile_id, capabilities: server.capabilities,
+      });
       const conflictServerState = parseStoredReportState(JSON.stringify(server.state));
       authoritativeBaseline.current = conflictServerState;
       const restored = await restoreRuntimeReport(
@@ -705,6 +710,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       report,
       setReport,
       activeReportId,
+      activeReportProfileId,
       activeReportCapabilities,
       persistNow,
       applyServerReportUpdate,
@@ -733,6 +739,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     report,
     config,
     activeReportId,
+    activeReportProfileId,
     activeReportCapabilities,
     persistNow,
     applyServerReportUpdate,

@@ -505,16 +505,15 @@ export async function plan(
   return { ...result, report: parseReport(result.report) };
 }
 
-/** 据评估结果请后端渲染双重重要性矩阵 PNG（与导出同一渲染源，评分页/编辑台所见即所得）。
- * 可选 visibleMaterialities 为视图级过滤（仅交互预览）；不传则完整渲染。 */
+/** Render the report's materiality matrix using its profile's vocabulary and topic catalog. */
 export async function fetchMatrixImage(
   assessment: AssessmentResult,
+  reportProfileId: string,
   visibleMaterialities?: readonly Materiality[],
 ): Promise<Blob> {
-  const query = visibleMaterialities && visibleMaterialities.length > 0
-    ? `?visible=${visibleMaterialities.join(",")}`
-    : "";
-  const res = await localApiFetch(`/api/assessment/matrix${query}`, {
+  const query = new URLSearchParams({ report_profile_id: reportProfileId });
+  if (visibleMaterialities?.length) query.set("visible", visibleMaterialities.join(","));
+  const res = await localApiFetch(`/api/assessment/matrix?${query}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(assessment),
