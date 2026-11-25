@@ -9,16 +9,13 @@ from types import SimpleNamespace
 from uuid import uuid4
 from io import BytesIO
 
-import asyncpg
 import pytest
 from fastapi import HTTPException, UploadFile
-from pypdf import PdfWriter
 
 import sustainability_desk.api.material_router as material_router
 import sustainability_desk.material.workspace as material_workspace
 from sustainability_desk.api.auth import AuthenticatedUser
 from sustainability_desk.material.input_adapter import LightweightReportInputAdapter
-from sustainability_desk.material.intake.parsers import MaterialParseError
 from sustainability_desk.material.intake.models import (
     DocxParagraphLocator,
     EvidenceRef,
@@ -28,7 +25,6 @@ from sustainability_desk.material.intake.models import (
     MaterialIngressDecision,
     MaterialProcessingError,
     MaterialSource,
-    MaterialSourceDeletionTarget,
     MaterialSnapshot,
     MaterialWorkspace,
     NormalizedMaterial,
@@ -48,11 +44,8 @@ from sustainability_desk.material.workspace import (
     active_binding_fingerprint,
     pending_file_description_count,
 )
-from sustainability_desk.material.workspace import MaterialAccessDeniedError
 from sustainability_desk.material.workspace import MaterialConflictError
 from sustainability_desk.material.workspace import MaterialRequestError
-from sustainability_desk.material.workspace import MaterialServiceUnavailableError
-from sustainability_desk.material.intake.storage import MaterialStorageError
 from sustainability_desk.persistence import material_intake as material_dal
 from knowledge_package_fixtures import SSE_PACKAGE
 
@@ -63,7 +56,6 @@ def _service() -> MaterialWorkspaceService:
         account_id=uuid4(),
         report_id=uuid4(),
         report_contract_version="contract-1",
-        allowed_report_section_ids=frozenset({"climate_change"}),
     )
 
 
@@ -94,7 +86,6 @@ async def test_report_file_remove_and_restore_only_mutate_binding(monkeypatch) -
         account_id=uuid4(),
         report_id=uuid4(),
         report_contract_version="contract-1",
-        allowed_report_section_ids=frozenset(),
         storage=primary,  # type: ignore[arg-type]
     )
     workspace_id = uuid4()
@@ -294,7 +285,7 @@ async def test_existing_scope_summaries_does_not_create_workspace(
     assert await service.get_existing_scope_summaries() == []
 
 
-def test_source_snapshot_is_slim_and_content_projection_is_explicit() -> None:
+def test_source_snapshot_exposes_fragment_counts_without_file_content() -> None:
     service = _service()
     source = MaterialSource(
         id=uuid4(),
@@ -323,9 +314,10 @@ def test_source_snapshot_is_slim_and_content_projection_is_explicit() -> None:
         ),
     )
 
-    assert service._project_source(source)["normalized_material"] is None
-    projected = service._project_source(source, include_content=True)
-    assert projected["normalized_material"]["segments"][0]["text"] == "内部制度正文"
+    projected = service._project_source(source)
+    assert projected["normalized_material"] is None
+    assert projected["parse_result"]["fragment_count"] == 1
+    assert projected["parse_result"]["fragment_kinds"] == ["text"]
 
 
 def test_parse_failure_is_manually_retryable_after_runtime_repair() -> None:
@@ -351,48 +343,6 @@ def test_parse_failure_is_manually_retryable_after_runtime_repair() -> None:
     )
 
     assert service._project_source(source)["can_retry"] is True
-
-
-@pytest.mark.asyncio
-async def test_topic_primary_input_mode_is_report_scoped_and_keeps_other_modes(
-    monkeypatch,
-) -> None:
-    service = _service()
-    proposal = _proposal()
-    snapshot = _snapshot(proposal)
-    snapshot.workspace.state.topic_primary_input_modes["water_resources"] = "questions"
-    committed: list[WorkspaceState] = []
-
-    async def typed_snapshot():
-        return snapshot
-
-    async def commit(**kwargs):
-        committed.append(kwargs["state"])
-        return snapshot.workspace.state_seq + 1
-
-    async def projected_snapshot():
-        return {"topic_primary_input_modes": committed[-1].topic_primary_input_modes}
-
-    monkeypatch.setattr(service, "_typed_snapshot", typed_snapshot)
-    monkeypatch.setattr(service, "_commit_workspace_mutation", commit)
-    monkeypatch.setattr(service, "get_snapshot", projected_snapshot)
-
-    result = await service.update_topic_primary_input_mode(
-        "climate_change",
-        primary_input_mode="materials",
-        base_workspace_state_seq=4,
-    )
-
-    assert result["topic_primary_input_modes"] == {
-        "water_resources": "questions",
-        "climate_change": "materials",
-    }
-    with pytest.raises(MaterialAccessDeniedError):
-        await service.update_topic_primary_input_mode(
-            "not_allowed",
-            primary_input_mode="questions",
-            base_workspace_state_seq=4,
-        )
 
 
 @pytest.mark.asyncio
@@ -466,99 +416,6 @@ def test_snapshot_marks_applied_proposal_stale_after_later_report_edit() -> None
     assert proposal["stale_reason"] == "用户后续修改"
 
 
-def test_processing_router_uses_only_deterministic_document_parsers() -> None:
-    blank_pdf = BytesIO()
-    writer = PdfWriter()
-    writer.add_blank_page(width=100, height=100)
-    writer.write(blank_pdf)
-
-    local_step = MaterialWorkspaceService._route_source(
-        "docx", "a" * 64, b"ignored"
-    )
-    deferred_step = MaterialWorkspaceService._route_source(
-        "pdf", "b" * 64, blank_pdf.getvalue()
-    )
-    assert local_step.route == "native_docx"
-    assert deferred_step.route == "native_pdf_text"
-    with pytest.raises(MaterialParseError, match="排版素材"):
-        MaterialWorkspaceService._route_source(
-            "image", "c" * 64, b"ignored"
-        )
-
-
-@pytest.mark.asyncio
-async def test_delete_can_retry_after_storage_succeeds_but_database_sync_fails(
-    monkeypatch,
-) -> None:
-    service = _service()
-    workspace_id = uuid4()
-    source_id = uuid4()
-    source = MaterialSource(
-        id=source_id,
-        workspace_id=workspace_id,
-        account_id=service.account_id,
-        source_label="待删除资料.docx",
-        filename="待删除资料.docx",
-        object_path="private/source.docx",
-        kind="docx",
-        media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-        size_bytes=100,
-        sha256="d" * 64,
-        status="ready",
-    )
-
-    class Storage:
-        calls = 0
-
-        async def delete(self, object_path: str) -> None:
-            assert object_path == source.object_path
-            self.calls += 1
-            if self.calls > 1:
-                raise MaterialStorageError("HTTP 404")
-
-    storage = Storage()
-    service._storage = storage  # type: ignore[assignment]
-
-    async def workspace():
-        return SimpleNamespace(id=workspace_id)
-
-    async def get_source_deletion_target(*_args, **_kwargs):
-        return MaterialSourceDeletionTarget(
-            object_path=source.object_path,
-            status=source.status,
-        )
-
-    delete_attempts = 0
-
-    async def delete(*_args, **_kwargs):
-        nonlocal delete_attempts
-        delete_attempts += 1
-        if delete_attempts == 1:
-            raise asyncpg.PostgresConnectionError("temporary database failure")
-
-    async def snapshot():
-        return {"id": str(workspace_id), "sources": []}
-
-    monkeypatch.setattr(service, "_workspace", workspace)
-    monkeypatch.setattr(service, "get_snapshot", snapshot)
-    monkeypatch.setattr(
-        material_dal,
-        "get_source_deletion_target",
-        get_source_deletion_target,
-    )
-    monkeypatch.setattr(material_dal, "delete", delete)
-
-    with pytest.raises(MaterialServiceUnavailableError, match="请再次删除"):
-        await service.delete_source(source_id)
-
-    assert await service.delete_source(source_id) == {
-        "id": str(workspace_id),
-        "sources": [],
-    }
-    assert storage.calls == 2
-    assert delete_attempts == 2
-
-
 @dataclass
 class _Summary:
     report_profile_id: str = "sse_zh_hans@1"
@@ -612,13 +469,13 @@ async def test_upload_batch_reuses_duplicate_source_and_audits_all_decisions(
         account_id=uuid4(),
         report_id=uuid4(),
         report_contract_version="contract-1",
-        allowed_report_section_ids=frozenset(),
         storage=primary,  # type: ignore[arg-type]
     )
     workspace_id = uuid4()
     reused_source_id = uuid4()
     recorded_decisions: list[MaterialIngressDecision] = []
-    calls = 0
+    reserved = []
+    finalized = []
 
     async def workspace():
         return SimpleNamespace(id=workspace_id)
@@ -636,47 +493,26 @@ async def test_upload_batch_reuses_duplicate_source_and_audits_all_decisions(
         )
 
     async def reserve(*_args, **kwargs):
-        nonlocal calls
-        calls += 1
-        if kwargs["file"].sha256 == "b" * 64:
-            raise material_dal.MaterialDuplicateSourceError("b" * 64)
-        return MaterialSource(
-            id=uuid4(),
+        file = kwargs["file"]
+        reserved.append(file.filename)
+        reused = file.sha256 == "b" * 64
+        source = MaterialSource(
+            id=reused_source_id if reused else uuid4(),
             workspace_id=workspace_id,
             account_id=service.account_id,
             source_label=kwargs["source_label"],
-            filename=kwargs["file"].filename,
+            filename=file.filename,
             object_path=kwargs["object_path"],
             kind="docx",
-            media_type=kwargs["file"].media_type,
+            media_type=file.media_type,
             size_bytes=4,
-            sha256=kwargs["file"].sha256,
-            status="uploading",
+            sha256=file.sha256,
+            status="ready" if reused else "uploading",
         )
+        return source, None, reused
 
-    async def existing(*_args, **_kwargs):
-        return MaterialSource(
-            id=reused_source_id,
-            workspace_id=workspace_id,
-            account_id=service.account_id,
-            source_label="既有资料",
-            filename="existing.docx",
-            object_path="opaque/existing.docx",
-            kind="docx",
-            media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-            size_bytes=4,
-            sha256="b" * 64,
-            status="ready",
-            has_normalized_material=True,
-            normalized_fragment_count=3,
-        )
-
-    async def finalized(*_args, **kwargs):
-        recorded_decisions.append(kwargs["ingress_decision"])
-
-    async def reuse(*_args, **kwargs):
-        recorded_decisions.append(kwargs["decision"])
-        return await existing()
+    async def finalize(*_args, **kwargs):
+        finalized.append(kwargs["ingress_decision"])
 
     async def record(*_args, **kwargs):
         recorded_decisions.extend(kwargs["decisions"])
@@ -691,25 +527,27 @@ async def test_upload_batch_reuses_duplicate_source_and_audits_all_decisions(
         }
 
     monkeypatch.setattr(service, "_workspace", workspace)
-    monkeypatch.setattr(service, "get_snapshot", snapshot)
+    monkeypatch.setattr(service, "get_report_file_intake", snapshot)
     monkeypatch.setattr(material_workspace, "validate_material_file", validated)
-    monkeypatch.setattr(material_dal, "reserve_source_upload", reserve)
-    monkeypatch.setattr(material_dal, "get_active_source_by_sha256", existing)
-    monkeypatch.setattr(material_dal, "reuse_source_and_record_ingress", reuse)
-    monkeypatch.setattr(material_dal, "finalize_source_upload", finalized)
+    monkeypatch.setattr(material_dal, "reserve_report_file_upload", reserve)
+    monkeypatch.setattr(material_dal, "finalize_source_upload", finalize)
     monkeypatch.setattr(material_dal, "record_ingress_decisions", record)
 
-    result = await service.upload_sources(
+    declaration = UserFileDeclaration(
+        role="semantic_material", description="", topic_tags=["uncertain"]
+    )
+    result = await service.upload_report_files(
         [
             UploadFile(filename="accepted.docx", file=BytesIO(b"data")),
             UploadFile(filename="duplicate.docx", file=BytesIO(b"data")),
             UploadFile(filename="rejected.docx", file=BytesIO(b"data")),
         ],
-        scope_kind="profile",
-        report_section_ids=(),
+        declarations=(declaration,) * 3,
     )
 
-    assert calls == 2
+    assert sorted(reserved) == ["accepted.docx", "duplicate.docx"]
+    assert [operation for operation, _ in primary.calls] == ["upload"]
+    assert [decision.status for decision in finalized] == ["accepted"]
     assert {item.status for item in recorded_decisions} == {
         "accepted",
         "reused",
@@ -736,28 +574,40 @@ async def test_upload_batch_enforces_configured_max_in_flight(monkeypatch) -> No
     async def workspace():
         return SimpleNamespace(id=workspace_id)
 
-    async def upload_one(*_args, **_kwargs):
+    async def upload_one(upload, *, batch_id, **_kwargs):
         nonlocal active, max_active
         active += 1
         max_active = max(max_active, active)
         await asyncio.sleep(0.01)
         active -= 1
+        return service._ingress_decision(
+            batch_id=batch_id,
+            filename=upload.filename,
+            status="rejected",
+            reason_code="file_rejected",
+        )
+
+    async def record(*_args, **_kwargs):
+        pass
 
     async def snapshot():
         return {"sources": [], "ingress_receipts": []}
 
     monkeypatch.setenv("SUSTAINABILITY_DESK_MATERIAL_INGRESS_MAX_CONCURRENCY", "2")
     monkeypatch.setattr(service, "_workspace", workspace)
-    monkeypatch.setattr(service, "_upload_one", upload_one)
-    monkeypatch.setattr(service, "get_snapshot", snapshot)
+    monkeypatch.setattr(service, "_upload_report_file", upload_one)
+    monkeypatch.setattr(service, "get_report_file_intake", snapshot)
+    monkeypatch.setattr(material_dal, "record_ingress_decisions", record)
 
-    await service.upload_sources(
+    declaration = UserFileDeclaration(
+        role="semantic_material", description="", topic_tags=["uncertain"]
+    )
+    await service.upload_report_files(
         [
             UploadFile(filename=f"{index}.pdf", file=BytesIO(b"data"))
             for index in range(5)
         ],
-        scope_kind="uncertain",
-        report_section_ids=(),
+        declarations=(declaration,) * 5,
     )
 
     assert max_active == 2
@@ -1089,53 +939,6 @@ async def test_operator_review_decision_is_persisted_as_human_event_actor() -> N
     assert args[-1]["reason"] == "本地验收人工复核。"
 
 
-@pytest.mark.asyncio
-async def test_delete_mime_rejected_source_skips_nonexistent_storage_object(monkeypatch) -> None:
-    primary = _PrimaryStorage()
-    service = MaterialWorkspaceService(knowledge_package=SSE_PACKAGE, 
-        pool=object(),  # type: ignore[arg-type]
-        account_id=uuid4(),
-        report_id=uuid4(),
-        report_contract_version="contract-1",
-        allowed_report_section_ids=frozenset(),
-        storage=primary,
-    )
-    workspace_id = uuid4()
-    source_id = uuid4()
-    deleted: list[bool] = []
-
-    async def workspace():
-        return SimpleNamespace(id=workspace_id)
-
-    async def target(*_args, **_kwargs):
-        return MaterialSourceDeletionTarget(
-            object_path="account/workspace/source.docx",
-            status="failed",
-            error=MaterialProcessingError(
-                code="source_upload_failed",
-                failure_stage="storage",
-                reason="Storage HTTP 400: invalid_mime_type",
-                next_action="重新上传",
-                retryable=False,
-            ),
-        )
-
-    async def deleted_source(*_args, **_kwargs):
-        deleted.append(True)
-
-    async def snapshot():
-        return {"sources": []}
-
-    monkeypatch.setattr(service, "_workspace", workspace)
-    monkeypatch.setattr(service, "get_snapshot", snapshot)
-    monkeypatch.setattr(material_dal, "get_source_deletion_target", target)
-    monkeypatch.setattr(material_dal, "delete", deleted_source)
-
-    assert await service.delete_source(source_id) == {"sources": []}
-    assert primary.calls == []
-    assert deleted == [True]
-
-
 def _binding_row(
     *,
     binding_id,
@@ -1239,7 +1042,6 @@ async def test_confirm_material_set_rejects_when_description_pending(monkeypatch
         account_id=uuid4(),
         report_id=uuid4(),
         report_contract_version="contract-1",
-        allowed_report_section_ids=frozenset(),
     )
     row = _binding_row(
         binding_id=binding_id,
@@ -1294,7 +1096,6 @@ async def test_confirm_material_set_enqueues_semantic_and_layout_bindings_then_s
         account_id=uuid4(),
         report_id=uuid4(),
         report_contract_version="contract-1",
-        allowed_report_section_ids=frozenset(),
     )
     semantic_row = _binding_row(
         binding_id=semantic_binding_id,
@@ -1388,7 +1189,6 @@ async def test_confirm_material_set_does_not_record_fingerprint_when_enqueue_fai
         account_id=uuid4(),
         report_id=uuid4(),
         report_contract_version="contract-1",
-        allowed_report_section_ids=frozenset(),
     )
     semantic_row = _binding_row(
         binding_id=uuid4(),
@@ -1456,7 +1256,6 @@ def test_material_set_confirmation_status_recomputes_from_active_bindings_not_st
         account_id=uuid4(),
         report_id=uuid4(),
         report_contract_version="contract-1",
-        allowed_report_section_ids=frozenset(),
     )
 
     tampered_workspace = MaterialWorkspace(
@@ -1581,7 +1380,6 @@ def _declaration_update_harness(
         account_id=uuid4(),
         report_id=uuid4(),
         report_contract_version="contract-1",
-        allowed_report_section_ids=frozenset(),
     )
     operations: list[tuple[str, object]] = []
 
@@ -2009,7 +1807,6 @@ async def test_autostart_enqueues_when_descriptions_complete() -> None:
         account_id=uuid4(),
         report_id=uuid4(),
         report_contract_version="contract-1",
-        allowed_report_section_ids=frozenset(),
         storage=_PrimaryStorage(),  # type: ignore[arg-type]
     )
     calls: list[str] = []
@@ -2033,7 +1830,6 @@ async def test_autostart_stays_in_draft_when_descriptions_missing() -> None:
         account_id=uuid4(),
         report_id=uuid4(),
         report_contract_version="contract-1",
-        allowed_report_section_ids=frozenset(),
         storage=_PrimaryStorage(),  # type: ignore[arg-type]
     )
 

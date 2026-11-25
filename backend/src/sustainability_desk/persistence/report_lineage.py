@@ -65,25 +65,6 @@ async def append_edges(
         )
 
 
-async def mark_source_stale(
-    connection: asyncpg.Connection,
-    *,
-    account_id: UUID,
-    source_id: UUID,
-) -> None:
-    """资料被删除后保留最小历史关系，但明确标记为不可再核验。"""
-
-    await connection.execute(
-        """
-        update report_lineage_edges
-        set status = 'stale'
-        where account_id = $1 and source_id = $2 and status = 'active'
-        """,
-        account_id,
-        source_id,
-    )
-
-
 async def get_projection(
     pool: asyncpg.Pool,
     *,

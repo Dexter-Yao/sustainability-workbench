@@ -677,14 +677,6 @@ class MaterialSource(StrictModel):
         )
 
 
-class MaterialSourceDeletionTarget(StrictModel):
-    """删除流程只读取对象路径和生命周期状态，不消费清洗正文。"""
-
-    object_path: str
-    status: MaterialSourceStatus
-    error: MaterialProcessingError | None = None
-
-
 class MaterialProcessingError(StrictModel):
     code: str
     failure_stage: Literal[
@@ -711,7 +703,3 @@ class MaterialSnapshot(StrictModel):
         default_factory=dict
     )
     projection_seq: int = Field(default=1, ge=1)
-
-
-class WorkspaceMutationResult(StrictModel):
-    state_seq: int = Field(ge=1)

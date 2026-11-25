@@ -39,7 +39,6 @@ export type MaterialKind = "pdf" | "docx" | "xlsx" | "pptx" | "png" | "jpeg" | "
  */
 export interface MaterialApiContracts {
   workspace: MaterialWorkspaceProjection;
-  source_content: MaterialSourceContentProjection;
   file_declaration: UserFileDeclaration;
   report_file_intake: ReportFileIntakeProjection;
 }
@@ -267,10 +266,6 @@ export interface MaterialIngressReceipt {
   sha256?: string | null;
   message: string;
   next_action: string;
-}
-export interface MaterialSourceContentProjection {
-  source_id: string;
-  normalized_material: NormalizedMaterialProjection | null;
 }
 /**
  * 用户对一份原文件的权威说明，不推断资料是否最终被报告采用。

@@ -5,7 +5,7 @@
 from __future__ import annotations
 
 import json
-from typing import Annotated, Literal, Protocol
+from typing import Annotated, Literal
 from uuid import UUID
 
 import asyncpg
@@ -27,7 +27,6 @@ from sustainability_desk.contract.report_profiles import (
 from sustainability_desk.contract.report_preparation import ReportPreparationProjection
 from sustainability_desk.contract.report_lineage import ReportLineageProjection
 from sustainability_desk.material.workspace import (
-    MaterialAccessDeniedError,
     MaterialConflictError,
     MaterialNotFoundError,
     MaterialRequestError,
@@ -36,7 +35,6 @@ from sustainability_desk.material.workspace import (
 )
 from sustainability_desk.material.intake.models import UserFileDeclaration
 from sustainability_desk.material.intake.public_models import (
-    MaterialSourceContentProjection,
     MaterialWorkspaceProjection,
     ReportFileIntakeProjection,
 )
@@ -47,32 +45,15 @@ from sustainability_desk.persistence.db import get_pool
 router = APIRouter(prefix="/api/reports/{report_id}", tags=["materials"])
 
 Pool = Annotated[asyncpg.Pool, Depends(get_pool)]
-ScopeKind = Literal["profile", "topics", "uncertain", "report"]
-
-
-class MaterialService(Protocol):
-    async def get_snapshot(self) -> dict: ...
 
 
 class StrictRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
-class ScopeRequest(StrictRequest):
-    scope_kind: ScopeKind
-    report_section_ids: list[str] = Field(default_factory=list)
-
-
 class ReportFileDeclarationPatchRequest(StrictRequest):
     declaration: UserFileDeclaration
     expected_revision: int = Field(ge=1)
-
-
-class PrimaryInputModeRequest(StrictRequest):
-    """议题级主输入路径选择请求（资料工作区状态）。"""
-
-    primary_input_mode: Literal["materials", "questions"]
-    base_workspace_state_seq: int = Field(ge=1)
 
 
 class ReportPrimaryInputModeRequest(StrictRequest):
@@ -122,9 +103,6 @@ async def authorized_material_service(
         report_id=report_id,
         report_contract_version=summary.contract_version,
         knowledge_package=knowledge_package_for_profile(summary.report_profile_id),
-        allowed_report_section_ids=frozenset(
-            capabilities["allowed_report_section_ids"]
-        ),
         # 定量信息不是生成门槛：留空按「尚未收集」在范围
         # 投影确定性补全；此处只保留目录收窄语义由 capabilities 另行投影。
         required_quantitative_metric_keys=None,
@@ -137,8 +115,6 @@ WorkspaceProjection = MaterialWorkspaceProjection
 def _translate(error: Exception) -> HTTPException:
     if isinstance(error, MaterialNotFoundError):
         return HTTPException(status_code=404, detail=str(error))
-    if isinstance(error, MaterialAccessDeniedError):
-        return HTTPException(status_code=403, detail=str(error))
     if isinstance(error, MaterialConflictError):
         return HTTPException(status_code=409, detail=str(error))
     if isinstance(error, MaterialRequestError):
@@ -163,29 +139,12 @@ async def _run(operation):
         return await operation
     except (
         MaterialNotFoundError,
-        MaterialAccessDeniedError,
         MaterialConflictError,
         MaterialRequestError,
         MaterialServiceUnavailableError,
         InapplicableScoredTopicsError,
     ) as error:
         raise _translate(error)
-
-
-def _section_ids(raw: str) -> tuple[str, ...]:
-    try:
-        value = json.loads(raw)
-    except json.JSONDecodeError as error:
-        raise HTTPException(
-            status_code=422, detail="report_section_ids 必须是 JSON 数组"
-        ) from error
-    if not isinstance(value, list) or any(not isinstance(item, str) for item in value):
-        raise HTTPException(
-            status_code=422, detail="report_section_ids 必须是字符串数组"
-        )
-    if len(value) != len(set(value)):
-        raise HTTPException(status_code=422, detail="report_section_ids 不得重复")
-    return tuple(value)
 
 
 def _file_declarations(raw: str) -> tuple[UserFileDeclaration, ...]:
@@ -392,57 +351,6 @@ async def get_report_lineage(
     except ValueError as error:
         raise HTTPException(status_code=404, detail=str(error)) from error
 
-@router.post(
-    "/material-sources",
-    status_code=201,
-    response_model=WorkspaceProjection,
-)
-async def upload_material_sources(
-    service: Service,
-    files: Annotated[list[UploadFile], File()],
-    scope_kind: Annotated[Literal["profile", "topics", "uncertain"], Form()],
-    report_section_ids: Annotated[str, Form()] = "[]",
-) -> WorkspaceProjection:
-    if not 1 <= len(files) <= 10:
-        raise HTTPException(status_code=422, detail="每批必须上传 1 至 10 份资料")
-    return await _run(
-        service.upload_sources(
-            files,
-            scope_kind=scope_kind,
-            report_section_ids=_section_ids(report_section_ids),
-        )
-    )
-
-
-@router.get(
-    "/material-sources/{source_id}/content",
-    response_model=MaterialSourceContentProjection,
-)
-async def get_material_source_content(
-    source_id: UUID, service: Service
-) -> MaterialSourceContentProjection:
-    return await _run(service.get_source_content(source_id))
-
-
-@router.patch("/material-sources/{source_id}", response_model=WorkspaceProjection)
-async def update_material_source(
-    source_id: UUID, request: ScopeRequest, service: Service
-) -> WorkspaceProjection:
-    return await _run(
-        service.update_source_metadata(
-            source_id,
-            scope_kind=request.scope_kind,
-            report_section_ids=tuple(request.report_section_ids),
-        )
-    )
-
-
-@router.delete("/material-sources/{source_id}", response_model=WorkspaceProjection)
-async def delete_material_source(
-    source_id: UUID, service: Service
-) -> WorkspaceProjection:
-    return await _run(service.delete_source(source_id))
-
 
 @router.post(
     "/material-sources/{source_id}/review-decision",
@@ -464,24 +372,6 @@ async def record_material_source_review_decision(
             expected_normalized_material_fingerprint=(
                 request.expected_normalized_material_fingerprint
             ),
-        )
-    )
-
-
-@router.patch(
-    "/material-topics/{report_section_id}/primary-input-mode",
-    response_model=MaterialWorkspaceProjection,
-)
-async def update_material_topic_primary_input_mode(
-    report_section_id: str,
-    request: PrimaryInputModeRequest,
-    service: Service,
-) -> MaterialWorkspaceProjection:
-    return await _run(
-        service.update_topic_primary_input_mode(
-            report_section_id,
-            primary_input_mode=request.primary_input_mode,
-            base_workspace_state_seq=request.base_workspace_state_seq,
         )
     )
 

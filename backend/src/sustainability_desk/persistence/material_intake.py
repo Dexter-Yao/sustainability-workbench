@@ -10,13 +10,11 @@ from uuid import UUID
 
 import asyncpg
 
-from sustainability_desk.material.intake.facts import stale_source_dependencies
 from sustainability_desk.material.intake.models import (
     MaterialIngressDecision,
     MaterialProcessingError,
     MaterialSnapshot,
     MaterialSource,
-    MaterialSourceDeletionTarget,
     MaterialWorkspace,
     NormalizedMaterial,
     ProcessingStep,
@@ -26,9 +24,7 @@ from sustainability_desk.material.intake.models import (
     UserFileDeclarationRevision,
     ValidatedMaterialFile,
     WorkspaceState,
-    WorkspaceMutationResult,
 )
-from sustainability_desk.persistence.report_lineage import mark_source_stale
 
 
 class MaterialPersistenceError(Exception):
@@ -81,67 +77,6 @@ async def active_report_file_count(
     return int(
         await connection.fetchval(REPORT_FILE_CAPACITY_COUNT_SQL, workspace_id)
     )
-
-
-async def get_active_source_by_sha256(
-    pool: asyncpg.Pool,
-    *,
-    account_id: UUID,
-    workspace_id: UUID,
-    sha256: str,
-) -> MaterialSource | None:
-    """返回同工作区内容身份相同的现有 Source；不复制或改写其元数据。"""
-
-    row = await pool.fetchrow(
-        """
-        select *
-        from material_sources
-        where workspace_id = $1 and account_id = $2 and sha256 = $3
-          and status <> 'deleted'
-        """,
-        workspace_id,
-        account_id,
-        sha256,
-    )
-    return _source(row) if row is not None else None
-
-
-async def reuse_source_and_record_ingress(
-    pool: asyncpg.Pool,
-    *,
-    account_id: UUID,
-    workspace_id: UUID,
-    sha256: str,
-    decision: MaterialIngressDecision,
-) -> MaterialSource:
-    """锁定既有 Source 并在同一事务记录复用决定。"""
-
-    async with pool.acquire() as conn, conn.transaction():
-        row = await conn.fetchrow(
-            """
-            select *
-            from material_sources
-            where workspace_id = $1 and account_id = $2 and sha256 = $3
-              and status <> 'deleted'
-            for update
-            """,
-            workspace_id,
-            account_id,
-            sha256,
-        )
-        if row is None or row["id"] != decision.source_id:
-            raise MaterialOwnershipError(sha256)
-        await conn.execute(
-            """
-            insert into material_events
-              (workspace_id, source_id, actor, event_type, payload)
-            values ($1, $2, 'system', 'source_ingress_decided', $3)
-            """,
-            workspace_id,
-            row["id"],
-            decision.model_dump(mode="json"),
-        )
-    return _source(row)
 
 
 async def record_ingress_decisions(
@@ -425,9 +360,8 @@ async def get_snapshot(
     *,
     account_id: UUID,
     workspace_id: UUID,
-    include_source_content: bool = True,
 ) -> MaterialSnapshot:
-    """返回 workspace 状态；公开刷新可省略清洗正文，领域裁决默认读取完整来源。"""
+    """Fetch the workspace state and source summaries without file bodies or object paths."""
     workspace_row = await pool.fetchrow(
         """
         select workspace.*,
@@ -444,32 +378,8 @@ async def get_snapshot(
     )
     if workspace_row is None:
         raise MaterialOwnershipError(str(workspace_id))
-    source_query = (
+    source_rows = await pool.fetch(
         """
-        select id, workspace_id, account_id, source_label, original_filename,
-               object_path, kind, media_type, size_bytes, sha256,
-               scope_kind, report_section_ids, status,
-               normalized_material,
-               normalized_material is not null as has_normalized_material,
-               coalesce(jsonb_array_length(normalized_material -> 'fragments'), 0)
-                 as normalized_fragment_count,
-               coalesce(
-                 array(
-                   select distinct fragment ->> 'kind'
-                   from jsonb_array_elements(
-                     coalesce(normalized_material -> 'fragments', '[]'::jsonb)
-                   ) as fragment
-                   order by 1
-                 ),
-                 array[]::text[]
-               ) as normalized_fragment_kinds,
-               processing_steps, error, created_at, updated_at
-        from material_sources
-        where workspace_id = $1 and account_id = $2
-        order by created_at, id
-        """
-        if include_source_content
-        else """
         select id, workspace_id, account_id, source_label, original_filename,
                ''::text as object_path, kind, media_type, size_bytes, sha256,
                scope_kind, report_section_ids, status,
@@ -491,10 +401,7 @@ async def get_snapshot(
         from material_sources
         where workspace_id = $1 and account_id = $2
         order by created_at, id
-        """
-    )
-    source_rows = await pool.fetch(
-        source_query,
+        """,
         workspace_id,
         account_id,
     )
@@ -530,79 +437,6 @@ async def get_snapshot(
             else int(workspace_row["state_seq"])
         ),
     )
-
-
-async def reserve_source_upload(
-    pool: asyncpg.Pool,
-    *,
-    account_id: UUID,
-    workspace_id: UUID,
-    source_label: str,
-    object_path: str,
-    file: ValidatedMaterialFile,
-    scope_kind: Literal["profile", "topics", "uncertain"] = "uncertain",
-    report_section_ids: tuple[str, ...] = (),
-    route_step: ProcessingStep,
-) -> MaterialSource:
-    """在对象存储写入前登记 durable upload intent。"""
-    now = datetime.now(timezone.utc)
-    preflight = ProcessingStep(
-        step="validated",
-        processor="deterministic",
-        status="warning" if file.quality_flags else "succeeded",
-        parser="file-signature",
-        input_fingerprint=file.sha256,
-        output_fingerprint=file.sha256,
-        quality_flags=file.quality_flags,
-        message="",
-        started_at=now,
-        completed_at=now,
-    )
-    try:
-        async with pool.acquire() as conn, conn.transaction():
-            row = await conn.fetchrow(
-                """
-                insert into material_sources
-                  (workspace_id, account_id, source_label, original_filename, object_path,
-                   kind, media_type, size_bytes, sha256, scope_kind, report_section_ids,
-                   processing_steps)
-                select $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12
-                from material_workspaces
-                where id = $1 and account_id = $2 and status = 'active'
-                returning *
-                """,
-                workspace_id,
-                account_id,
-                source_label,
-                file.filename,
-                object_path,
-                file.kind,
-                file.media_type,
-                file.size_bytes,
-                file.sha256,
-                scope_kind,
-                list(report_section_ids),
-                [preflight.model_dump(mode="json"), route_step.model_dump(mode="json")],
-            )
-            if row is None:
-                raise MaterialOwnershipError(str(workspace_id))
-            await conn.execute(
-                """
-                insert into material_events (workspace_id, source_id, actor, event_type, payload)
-                values ($1, $2, 'user', 'source_upload_registered', $3)
-                """,
-                workspace_id,
-                row["id"],
-                {
-                    "kind": file.kind,
-                    "scopeKind": scope_kind,
-                    "sizeBytes": file.size_bytes,
-                    "sha256": file.sha256,
-                },
-            )
-    except asyncpg.UniqueViolationError as error:
-        raise MaterialDuplicateSourceError(file.sha256) from error
-    return _source(row)
 
 
 async def reserve_report_file_upload(
@@ -1162,72 +996,6 @@ async def fail_source_upload(
             )
 
 
-async def delete(
-    pool: asyncpg.Pool,
-    *,
-    account_id: UUID,
-    workspace_id: UUID,
-    source_id: UUID,
-) -> str:
-    """软删除来源并撤销其状态依赖，返回不透明对象路径供 Storage 删除。"""
-    async with pool.acquire() as conn, conn.transaction():
-        workspace = await conn.fetchrow(
-            """
-            select state from material_workspaces
-            where id = $1 and account_id = $2 and status = 'active'
-            for update
-            """,
-            workspace_id,
-            account_id,
-        )
-        if workspace is None:
-            raise MaterialOwnershipError(str(workspace_id))
-        row = await conn.fetchrow(
-            """
-            update material_sources
-            set status = 'deleted', normalized_material = null, processing_steps = '[]'::jsonb,
-                error = null, deleted_at = now(), updated_at = now()
-            where id = $1 and workspace_id = $2 and account_id = $3 and status <> 'deleted'
-            returning object_path, original_filename, sha256
-            """,
-            source_id,
-            workspace_id,
-            account_id,
-        )
-        if row is None:
-            raise MaterialOwnershipError(str(source_id))
-        state = WorkspaceState.model_validate(workspace["state"])
-        next_state = stale_source_dependencies(
-            state,
-            source_id=source_id,
-            reason="来源资料已删除",
-        )
-        await conn.execute(
-            """
-            update material_workspaces
-            set state = $2, state_seq = state_seq + 1, updated_at = now()
-            where id = $1
-            """,
-            workspace_id,
-            next_state.model_dump(mode="json"),
-        )
-        await conn.execute(
-            """
-            insert into material_events (workspace_id, source_id, actor, event_type, payload)
-            values ($1, $2, 'user', 'source_deleted', $3)
-            """,
-            workspace_id,
-            source_id,
-            {"filename": row["original_filename"], "sha256": row["sha256"]},
-        )
-        await mark_source_stale(
-            conn,
-            account_id=account_id,
-            source_id=source_id,
-        )
-    return row["object_path"]
-
-
 async def get_workspace_by_report(
     pool: asyncpg.Pool, *, account_id: UUID, report_id: UUID
 ) -> MaterialWorkspace | None:
@@ -1261,122 +1029,6 @@ async def get_source(
     return _source(row)
 
 
-async def get_source_deletion_target(
-    pool: asyncpg.Pool,
-    *,
-    account_id: UUID,
-    workspace_id: UUID,
-    source_id: UUID,
-) -> MaterialSourceDeletionTarget:
-    """读取删除所需的最小 typed 事实，不解析与删除无关的清洗正文。"""
-    row = await pool.fetchrow(
-        """
-        select source.object_path, source.status, source.error
-        from material_sources source
-        where source.id = $1 and source.workspace_id = $2 and source.account_id = $3
-        """,
-        source_id,
-        workspace_id,
-        account_id,
-    )
-    if row is None:
-        raise MaterialOwnershipError(str(source_id))
-    return MaterialSourceDeletionTarget.model_validate(dict(row))
-
-
-async def update_source_metadata(
-    pool: asyncpg.Pool,
-    *,
-    account_id: UUID,
-    workspace_id: UUID,
-    source_id: UUID,
-    scope_kind: Literal["profile", "topics", "uncertain"],
-    report_section_ids: tuple[str, ...],
-) -> MaterialSource:
-    """原子更新议题归属，并使不再可写入的未应用提案失效。"""
-    async with pool.acquire() as conn, conn.transaction():
-        workspace = await conn.fetchrow(
-            """
-            select state from material_workspaces
-            where id = $1 and account_id = $2 and status = 'active'
-            for update
-            """,
-            workspace_id,
-            account_id,
-        )
-        row = await conn.fetchrow(
-            """
-            select * from material_sources
-            where id = $1 and workspace_id = $2 and account_id = $3
-            for update
-            """,
-            source_id,
-            workspace_id,
-            account_id,
-        )
-        if workspace is None or row is None or row["status"] == "deleted":
-            raise MaterialOwnershipError(str(source_id))
-        if row["status"] in {"queued", "processing"}:
-            raise MaterialStateConflictError(
-                "资料正在处理，完成后才能修改议题归属"
-            )
-        previous_scope_kind = row["scope_kind"]
-        previous_report_section_ids = tuple(row["report_section_ids"])
-        next_state = WorkspaceState.model_validate(workspace["state"])
-        scope_changed = (
-            previous_scope_kind != scope_kind
-            or previous_report_section_ids != report_section_ids
-        )
-        if scope_changed:
-            next_state = stale_source_dependencies(
-                next_state,
-                source_id=source_id,
-                reason="资料议题归属已变更",
-            )
-            await mark_source_stale(
-                conn,
-                account_id=account_id,
-                source_id=source_id,
-            )
-        row = await conn.fetchrow(
-            """
-            update material_sources
-            set scope_kind = $4, report_section_ids = $5, updated_at = now()
-            where id = $1 and workspace_id = $2 and account_id = $3
-            returning *
-            """,
-            source_id,
-            workspace_id,
-            account_id,
-            scope_kind,
-            list(report_section_ids),
-        )
-        await conn.execute(
-            """
-            update material_workspaces
-            set state = $2, state_seq = state_seq + 1, updated_at = now()
-            where id = $1
-            """,
-            workspace_id,
-            next_state.model_dump(mode="json"),
-        )
-        await conn.execute(
-            """
-            insert into material_events (workspace_id, source_id, actor, event_type, payload)
-            values ($1, $2, 'user', 'source_metadata_updated', $3)
-            """,
-            workspace_id,
-            source_id,
-            {
-                "previousScopeKind": previous_scope_kind,
-                "previousReportSectionIds": list(previous_report_section_ids),
-                "scopeKind": scope_kind,
-                "reportSectionIds": list(report_section_ids),
-            },
-        )
-    return _source(row)
-
-
 async def append_event(
     pool: asyncpg.Pool,
     *,
@@ -1399,52 +1051,3 @@ async def append_event(
         event_type,
         payload or {},
     )
-
-
-async def mutate_workspace(
-    pool: asyncpg.Pool,
-    *,
-    account_id: UUID,
-    workspace_id: UUID,
-    base_state_seq: int,
-    state: WorkspaceState,
-    actor: Literal["user", "system", "agent"],
-    event_type: str,
-    event_payload: dict | None = None,
-    source_id: UUID | None = None,
-) -> WorkspaceMutationResult:
-    """CAS 更新 workspace state，并在同事务追加审计事件；不再有任何后台任务入队副作用。"""
-    async with pool.acquire() as conn, conn.transaction():
-        new_seq = await conn.fetchval(
-            """
-        update material_workspaces
-        set state = $1, state_seq = state_seq + 1, updated_at = now()
-        where id = $2 and account_id = $3 and state_seq = $4 and status = 'active'
-        returning state_seq
-        """,
-            state.model_dump(mode="json"),
-            workspace_id,
-            account_id,
-            base_state_seq,
-        )
-        if new_seq is None:
-            owned = await conn.fetchval(
-                "select 1 from material_workspaces where id = $1 and account_id = $2",
-                workspace_id,
-                account_id,
-            )
-            if owned is None:
-                raise MaterialOwnershipError(str(workspace_id))
-            raise MaterialStateConflictError(str(workspace_id))
-        await conn.execute(
-            """
-        insert into material_events (workspace_id, source_id, actor, event_type, payload)
-        values ($1, $2, $3, $4, $5)
-        """,
-            workspace_id,
-            source_id,
-            actor,
-            event_type,
-            event_payload or {},
-        )
-    return WorkspaceMutationResult(state_seq=new_seq)

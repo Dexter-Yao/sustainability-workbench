@@ -254,8 +254,8 @@
   任意一份报告。子工作簿元数据始终按目标报告上下文注入，来源血统不外泄给子解析器。
   UI 侧全部 Excel 导入通道先经统一覆盖确认（措辞归 design.md §3.1）。
 - 报告级主输入路径（`primary_input_mode: materials | questions`）是**报告级事实**，落
-  `StoredReportStateV4.meta.primaryInputMode`（议题级 `topic_primary_input_modes` 留在资料工作区，
-  二者是不同层的事实）。它不改写任何已填
+  `StoredReportStateV4.meta.primaryInputMode`。资料工作区的 `topic_primary_input_modes` 是只读投影。
+  报告级选路不改写任何已填
   输入——`intakeItems` 与资料证据轨在生成侧本就允许任一为空——但**它裁定议题级 generation 义务
   是否阻断**：只有「本范围声明了该义务 且 用户选择直接作答」时才阻断。
   该裁定必须由生成闸（`report_preparation.topic_obligations_block_generation`）与导出闸

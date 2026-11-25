@@ -172,48 +172,6 @@ class _MaterialService:
         self.calls.append(("get_snapshot", None))
         return self.snapshot
 
-    async def get_source_content(self, source_id: UUID) -> dict:
-        self.calls.append(("get_source_content", source_id))
-        return {"source_id": str(source_id), "normalized_material": None}
-
-    async def upload_sources(
-        self,
-        files,
-        *,
-        scope_kind: str,
-        report_section_ids: tuple[str, ...],
-    ) -> dict:
-        self.calls.append(
-            (
-                "upload_sources",
-                (
-                    [item.filename for item in files],
-                    scope_kind,
-                    report_section_ids,
-                ),
-            )
-        )
-        return self.snapshot
-
-    async def update_source_metadata(
-        self,
-        source_id: UUID,
-        *,
-        scope_kind: str,
-        report_section_ids: tuple[str, ...],
-    ) -> dict:
-        self.calls.append(
-            (
-                "update_source_metadata",
-                (source_id, scope_kind, report_section_ids),
-            )
-        )
-        return self.snapshot
-
-    async def delete_source(self, source_id: UUID) -> dict:
-        self.calls.append(("delete_source", source_id))
-        return self.snapshot
-
     async def retry_source(self, source_id: UUID) -> dict:
         self.calls.append(("retry_source", source_id))
         return self.snapshot
@@ -242,25 +200,6 @@ class _MaterialService:
 
     async def dismiss_clarification(self, clarification_id: UUID) -> dict:
         self.calls.append(("dismiss_clarification", clarification_id))
-        return self.snapshot
-
-    async def update_topic_primary_input_mode(
-        self,
-        report_section_id: str,
-        *,
-        primary_input_mode: str,
-        base_workspace_state_seq: int,
-    ) -> dict:
-        self.calls.append(
-            (
-                "update_topic_primary_input_mode",
-                (
-                    report_section_id,
-                    primary_input_mode,
-                    base_workspace_state_seq,
-                ),
-            )
-        )
         return self.snapshot
 
     async def update_report_primary_input_mode(
@@ -304,6 +243,11 @@ def test_material_routes_cover_complete_mlp_control_surface() -> None:
             "POST",
         ),
         ("/api/reports/{report_id}/file-intake/confirm", "POST"),
+        ("/api/reports/{report_id}/primary-input-mode", "PATCH"),
+        ("/api/reports/{report_id}/report-lineage", "GET"),
+        ("/api/reports/{report_id}/material-sources/{source_id}/review-decision", "POST"),
+    }
+    retired = {
         ("/api/reports/{report_id}/material-sources", "POST"),
         (
             "/api/reports/{report_id}/material-sources/{source_id}/content",
@@ -315,9 +259,6 @@ def test_material_routes_cover_complete_mlp_control_surface() -> None:
             "/api/reports/{report_id}/material-topics/{report_section_id}/primary-input-mode",
             "PATCH",
         ),
-        ("/api/reports/{report_id}/primary-input-mode", "PATCH"),
-    }
-    retired = {
         ("/api/reports/{report_id}/material-proposals/{proposal_id}", "PATCH"),
         ("/api/reports/{report_id}/material-facts/{fact_id}", "PATCH"),
         ("/api/reports/{report_id}/material-gaps/{gap_id}/dismiss", "POST"),
@@ -408,116 +349,16 @@ def test_report_preparation_route_returns_server_owned_eligibility() -> None:
     assert service.calls == [("get_report_preparation", None)]
 
 
-def test_material_router_maps_upload_scope_and_all_mutations() -> None:
+def test_material_router_preserves_report_scoped_input_mode() -> None:
     service = _MaterialService()
-    source_id = uuid4()
     try:
         client = _client(service)
-        report_id = uuid4()
-        response = client.post(
-            f"/api/reports/{report_id}/material-sources",
-            files=[
-                (
-                    "files",
-                    ("evidence.pdf", BytesIO(b"%PDF-1.4\n%%EOF"), "application/pdf"),
-                )
-            ],
-            data={
-                "scope_kind": "topics",
-                "report_section_ids": '["climate_change"]',
-            },
-        )
-        assert response.status_code == 201
-        assert service.calls[-1] == (
-            "upload_sources",
-            (["evidence.pdf"], "topics", ("climate_change",)),
-        )
-
-        assert (
-            client.patch(
-                f"/api/reports/{report_id}/material-sources/{source_id}",
-                json={
-                    "scope_kind": "profile",
-                    "report_section_ids": [],
-                },
-            ).status_code
-            == 200
-        )
-        assert (
-            client.get(
-                f"/api/reports/{report_id}/material-sources/{source_id}/content"
-            ).status_code
-            == 200
-        )
-        assert (
-            client.patch(
-                f"/api/reports/{report_id}/material-topics/climate_change/primary-input-mode",
-                json={"primary_input_mode": "materials", "base_workspace_state_seq": 1},
-            ).status_code
-            == 200
-        )
-        assert (
-            client.patch(
-                f"/api/reports/{report_id}/primary-input-mode",
-                json={"primary_input_mode": "questions", "base_report_state_seq": 1},
-            ).status_code
-            == 200
-        )
-        assert (
-            client.delete(
-                f"/api/reports/{report_id}/material-sources/{source_id}"
-            ).status_code
-            == 200
+        response = client.patch(
+            f"/api/reports/{uuid4()}/primary-input-mode",
+            json={"primary_input_mode": "questions", "base_report_state_seq": 1},
         )
     finally:
         app.dependency_overrides.clear()
 
-    assert [name for name, _ in service.calls] == [
-        "upload_sources",
-        "update_source_metadata",
-        "get_source_content",
-        "update_topic_primary_input_mode",
-        "update_report_primary_input_mode",
-        "delete_source",
-    ]
-    assert (
-        "update_report_primary_input_mode",
-        ("questions", 1),
-    ) in service.calls
-
-
-def test_material_router_rejects_invalid_batch_and_scope_payloads_before_service() -> (
-    None
-):
-    service = _MaterialService()
-    try:
-        client = _client(service)
-        report_id = uuid4()
-        too_many = [
-            ("files", (f"{index}.png", BytesIO(b"x"), "image/png"))
-            for index in range(11)
-        ]
-        response = client.post(
-            f"/api/reports/{report_id}/material-sources",
-            files=too_many,
-            data={
-                "scope_kind": "uncertain",
-                "report_section_ids": "[]",
-            },
-        )
-        assert response.status_code == 422
-
-        malformed = client.post(
-            f"/api/reports/{report_id}/material-sources",
-            files=[("files", ("a.png", BytesIO(b"x"), "image/png"))],
-            data={
-                "scope_kind": "topics",
-                "report_section_ids": "not-json",
-            },
-        )
-        assert malformed.status_code == 422
-    finally:
-        app.dependency_overrides.clear()
-    assert service.calls == []
-
-
+    assert response.status_code == 200
+    assert service.calls == [("update_report_primary_input_mode", ("questions", 1))]

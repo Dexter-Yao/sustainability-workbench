@@ -1,110 +1,32 @@
 // ABOUTME: 资料工作区前端合同与受保护 API 客户端，保持资料状态独立于 Report/AppProvider；报告文件上传经 XMLHttpRequest 回报进度，非浏览器环境自动回退 fetch。
-// ABOUTME: 浏览器只投影服务端 workspace snapshot；上传、提案决策和按范围写入均由后端裁决。
+// ABOUTME: Uses the server's current file intake and preparation contracts.
 
 import { API_BASE } from "./api";
 import { parseErrorResponse } from "./api-error";
+import { parseReportPreparation } from "./contract-parser";
 import {
-  parseReportLineage,
-  parseReportPreparation,
-} from "./contract-parser";
-import {
-  parseMaterialSourceContent,
   parseMaterialWorkspace,
   parseReportFileIntake,
 } from "./material-workspace-contract";
 import type {
-  MaterialClarificationProjection,
-  MaterialEvidenceProjection,
-  MaterialFactProjection,
-  MaterialGapProjection,
-  MaterialIngressReceipt,
-  MaterialMessageProjection,
-  MaterialProposalProjection,
-  MaterialScopeProjection,
-  MaterialScopeSummaryProjection,
-  MaterialSourceProjection,
   MaterialWorkspaceProjection,
-  NormalizedMaterialProjection,
-  NormalizedSegmentProjection,
   PrimaryInputMode,
-  SourceLocator,
   ReportFileIntakeProjection,
   UserFileDeclaration,
 } from "./material-workspace.generated";
-import type {
-  ReportLineageProjection,
-  ReportPreparationProjection,
-} from "./report-api.generated";
+import type { ReportPreparationProjection } from "./report-api.generated";
 import { accessToken } from "./supabase";
 
-export type {
-  MaterialSourceStatus,
-  PrimaryInputMode,
-  SourceLocator,
-} from "./material-workspace.generated";
+export type { PrimaryInputMode } from "./material-workspace.generated";
 
-export const MATERIAL_MAX_FILE_BYTES = 20 * 1024 * 1024;
-export const MATERIAL_MAX_BATCH_FILES = 10;
-export const MATERIAL_SUPPORTED_EXTENSIONS = [".pdf", ".docx", ".xlsx", ".png", ".jpg", ".jpeg"] as const;
-export const MATERIAL_CONVERSION_EXTENSIONS = [".doc", ".xls"] as const;
-
-export type MaterialScopeKind = MaterialScopeProjection["kind"];
-export type ClarificationStatus = MaterialClarificationProjection["status"];
-export type MaterialProposalStatus = MaterialProposalProjection["status"];
-export type MaterialScope = MaterialScopeProjection;
-export type NormalizedSegment = NormalizedSegmentProjection;
-export type NormalizedMaterial = NormalizedMaterialProjection;
-export type ProcessingStep = MaterialSourceProjection["processing_steps"][number];
-export type MaterialSource = MaterialSourceProjection;
-export type MaterialEvidenceRef = MaterialEvidenceProjection;
-export type InputProposal = MaterialProposalProjection;
-export type MaterialFact = MaterialFactProjection;
-export type MaterialGap = MaterialGapProjection;
-export type ClarificationRequest = MaterialClarificationProjection;
-export type MaterialMessage = MaterialMessageProjection;
-export type MaterialScopeSummary = MaterialScopeSummaryProjection;
 export type MaterialWorkspaceSnapshot = MaterialWorkspaceProjection;
-export type MaterialIngressReceiptProjection = MaterialIngressReceipt;
 export type ReportFileIntake = ReportFileIntakeProjection;
 export type ReportPreparation = ReportPreparationProjection;
-export type ReportFileDeclaration = UserFileDeclaration;
 export type ReportFileDeclarationInput = Omit<UserFileDeclaration, "topic_tags"> & {
   topic_tags: string[];
 };
 
-export interface MaterialIngressBatchProjection {
-  batchId: string | null;
-  receipts: MaterialIngressReceiptProjection[];
-  receivedCount: number;
-  rejectedReceipts: MaterialIngressReceiptProjection[];
-}
-
 export class MaterialWorkspaceConflictError extends Error {}
-
-export function selectMaterialWorkspaceSnapshot(
-  current: MaterialWorkspaceSnapshot | null,
-  incoming: MaterialWorkspaceSnapshot,
-  reportId: string,
-): MaterialWorkspaceSnapshot | null {
-  if (incoming.report_id !== reportId) return current;
-  if (
-    current?.report_id === reportId
-    && (
-      incoming.projection_seq < current.projection_seq
-      || incoming.report_state_seq < current.report_state_seq
-    )
-  ) return current;
-  if (
-    current?.report_id === reportId
-    && incoming.projection_seq === current.projection_seq
-    && incoming.report_state_seq === current.report_state_seq
-  ) {
-    const currentReceipts = JSON.stringify(current.ingress_receipts ?? []);
-    const incomingReceipts = JSON.stringify(incoming.ingress_receipts ?? []);
-    return currentReceipts === incomingReceipts ? current : incoming;
-  }
-  return incoming;
-}
 
 /**
  * 只接受较新的报告文件准入快照:blur 保存、移出/恢复与 2.5s 轮询的响应可能乱序到达,
@@ -124,26 +46,6 @@ export function selectReportFileIntakeSnapshot(
       : incoming;
   }
   return incoming;
-}
-
-export function projectLatestMaterialIngressBatch(
-  snapshot: MaterialWorkspaceSnapshot,
-): MaterialIngressBatchProjection {
-  const receipts = snapshot.ingress_receipts ?? [];
-  const batchId = receipts.at(-1)?.batch_id ?? null;
-  const batchReceipts = batchId
-    ? receipts.filter((receipt) => receipt.batch_id === batchId)
-    : [];
-  return {
-    batchId,
-    receipts: batchReceipts,
-    receivedCount: batchReceipts.filter(
-      (receipt) => receipt.status === "accepted" || receipt.status === "reused",
-    ).length,
-    rejectedReceipts: batchReceipts.filter(
-      (receipt) => receipt.status === "rejected",
-    ),
-  };
 }
 
 async function bearerHeaders(json = true): Promise<Record<string, string>> {
@@ -200,32 +102,6 @@ async function xhrUploadFetch(
 
 function supportsXhrUpload(): boolean {
   return typeof XMLHttpRequest !== "undefined";
-}
-
-export async function updateTopicPrimaryInputMode(
-  reportId: string,
-  reportSectionId: string,
-  primaryInputMode: PrimaryInputMode,
-  baseWorkspaceStateSeq: number,
-): Promise<MaterialWorkspaceSnapshot> {
-  const response = await materialApiFetch(
-    `${API_BASE}/api/reports/${encodeURIComponent(reportId)}/material-topics/${encodeURIComponent(reportSectionId)}/primary-input-mode`,
-    {
-      method: "PATCH",
-      headers: await bearerHeaders(),
-      body: JSON.stringify({
-        primary_input_mode: primaryInputMode,
-        base_workspace_state_seq: baseWorkspaceStateSeq,
-      }),
-    },
-  );
-  if (response.status === 409) {
-    throw await conflictError(response, "资料工作区已更新");
-  }
-  if (!response.ok) {
-    throw await parseErrorResponse(response, "议题收集路径保存失败");
-  }
-  return parseMaterialWorkspace(await response.json());
 }
 
 /** 保存报告级填报方式二选一；只改分步流编排，不改写任何已填输入。 */
@@ -422,84 +298,4 @@ export async function confirmMaterialSet(reportId: string): Promise<ReportFileIn
   });
   if (!response.ok) throw await parseErrorResponse(response, "资料集确认失败");
   return parseReportFileIntake(await response.json());
-}
-
-export async function fetchMaterialSourceContent(
-  reportId: string,
-  sourceId: string,
-): Promise<NormalizedMaterial | null> {
-  const response = await materialApiFetch(
-    `${API_BASE}/api/reports/${encodeURIComponent(reportId)}/material-sources/${encodeURIComponent(sourceId)}/content`,
-    { headers: await bearerHeaders(false) },
-  );
-  if (!response.ok) throw await parseErrorResponse(response, "清洗内容加载失败");
-  const payload = parseMaterialSourceContent(await response.json());
-  return payload.normalized_material;
-}
-
-export async function updateMaterialSourceMetadata(reportId: string, sourceId: string, scope: MaterialScope): Promise<MaterialWorkspaceSnapshot> {
-  return materialWorkspaceRequest(reportUrl(reportId, `/material-sources/${encodeURIComponent(sourceId)}`), {
-    method: "PATCH",
-    headers: await bearerHeaders(),
-    body: JSON.stringify({ scope_kind: scope.kind, report_section_ids: scope.report_section_ids }),
-  });
-}
-
-export async function deleteMaterialSource(reportId: string, sourceId: string): Promise<MaterialWorkspaceSnapshot> {
-  return materialWorkspaceRequest(reportUrl(reportId, `/material-sources/${encodeURIComponent(sourceId)}`), {
-    method: "DELETE",
-    headers: await bearerHeaders(false),
-  });
-}
-
-/**
- * 报告谱系由服务端从资料、受控输入与报告收据派生；浏览器不组合或推断证据关系。
- */
-export async function getReportLineage(
-  reportId: string,
-): Promise<ReportLineageProjection> {
-  return parseReportLineage(await materialRequest(
-    reportUrl(reportId, "/report-lineage"),
-    { headers: await bearerHeaders() },
-  ));
-}
-
-export function validateMaterialFiles(files: Array<Pick<File, "name" | "size">>): string | null {
-  if (!files.length) return "请选择至少一份资料。";
-  if (files.length > MATERIAL_MAX_BATCH_FILES) return `每批最多上传 ${MATERIAL_MAX_BATCH_FILES} 份资料。`;
-  for (const file of files) {
-    const extension = file.name.slice(file.name.lastIndexOf(".")).toLowerCase();
-    if ((MATERIAL_CONVERSION_EXTENSIONS as readonly string[]).includes(extension)) {
-      return `${file.name} 暂不支持，请先转换为 ${extension === ".doc" ? ".docx" : ".xlsx"}。`;
-    }
-    if (!(MATERIAL_SUPPORTED_EXTENSIONS as readonly string[]).includes(extension)) {
-      return `${file.name} 的格式不受支持。可上传 PDF、DOCX、XLSX、PNG、JPG/JPEG。`;
-    }
-    if (file.size > MATERIAL_MAX_FILE_BYTES) return `${file.name} 超过单文件 20MB 限制。`;
-  }
-  return null;
-}
-
-export function materialSourceMatchesScope(source: MaterialSource, scope: MaterialScope): boolean {
-  if (scope.kind === "report") return true;
-  if (scope.kind === "topics") {
-    return source.scope.kind === "topics"
-      && scope.report_section_ids.some((id) => source.scope.report_section_ids.includes(id));
-  }
-  return source.scope.kind === scope.kind;
-}
-
-export function locatorLabel(locator: SourceLocator): string {
-  if (locator.kind === "pdf_page" && locator.page) return `第 ${locator.page} 页`;
-  if (locator.kind === "docx_paragraph" && locator.paragraph_index != null) return `第 ${locator.paragraph_index} 段`;
-  if (locator.kind === "docx_table" && locator.table_index != null) {
-    const rows = locator.row_start != null
-      ? `第 ${locator.row_start}${locator.row_end != null && locator.row_end !== locator.row_start ? `–${locator.row_end}` : ""} 行`
-      : "";
-    return [`表格 ${locator.table_index}`, rows].filter(Boolean).join(" · ");
-  }
-  if (locator.kind === "xlsx_range") return [locator.sheet_name, locator.cell_range].filter(Boolean).join(" · ") || "工作表";
-  return "region_label" in locator && locator.region_label
-    ? `图片区域 ${locator.region_label}`
-    : "整张图片";
 }

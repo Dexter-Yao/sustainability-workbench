@@ -44,7 +44,6 @@ from sustainability_desk.material.intake.models import (
     MaterialIngressReceipt,
     MaterialProcessingError,
     MaterialSnapshot,
-    ProcessingStep,
     MaterialSourceReviewDecision,
     MaterialWorkspace,
     ReportFileIngressPolicy,
@@ -54,15 +53,12 @@ from sustainability_desk.material.intake.models import (
     UserFileDeclarationRevision,
     ValidatedMaterialFile,
     MaterialSource,
-    MaterialSourceDeletionTarget,
-    WorkspaceState,
     MAX_MATERIAL_FILENAME_LENGTH,
     REPORT_FILE_ASSET_TITLE_MAX_CHARS,
     REPORT_FILE_DESCRIPTION_MAX_CHARS,
     REPORT_FILE_DESCRIPTION_MIN_CHARS,
 )
 from sustainability_desk.material.intake.parsers import MaterialParseError
-from sustainability_desk.material.intake.routing import route_material_source
 from sustainability_desk.material.intake.storage import (
     MaterialStorageClient,
     MaterialStorageError,
@@ -70,8 +66,6 @@ from sustainability_desk.material.intake.storage import (
 from sustainability_desk.persistence import material_intake as material_dal
 from sustainability_desk.persistence import reports as reports_dal
 from sustainability_desk.persistence.settings import persistence_settings
-
-ScopeKind = Literal["profile", "topics", "uncertain", "report"]
 
 REPORT_FILE_MAX_COUNT = 30
 # 资料适用范围全部落在本次报告之外时的用户可见说明；资料处理页与审阅稿同一句。
@@ -122,7 +116,6 @@ logger = logging.getLogger("sustainability_desk.material_workspace")
 # {source_id}.pdf` 这样的三段内部 UUID 对象路径，asyncpg 的错误则含表名与唯一约束名。
 # 故障细节只进日志；用户看到的是按故障类型派生的稳定结论。
 _STORAGE_FAILURE_REASON = "文件未能可靠保存"
-_UPLOAD_FAILURE_REASON = "文件登记未能完成"
 
 
 def _log_upload_failure(
@@ -238,16 +231,12 @@ class MaterialNotFoundError(RuntimeError):
     """资料对象不存在或不属于当前报告。"""
 
 
-class MaterialAccessDeniedError(RuntimeError):
-    """当前 Account 不得访问指定范围。"""
-
-
 class MaterialServiceUnavailableError(RuntimeError):
     """私有对象存储暂时无法完成所请求操作。"""
 
 
 class MaterialWorkspaceService:
-    """一份报告的资料工作区门面；所有公开方法均返回同一 snapshot 投影。"""
+    """Handles report file intake, source review, and preparation views."""
 
     def __init__(
         self,
@@ -257,7 +246,6 @@ class MaterialWorkspaceService:
         report_id: UUID,
         report_contract_version: str,
         knowledge_package: KnowledgePackage,
-        allowed_report_section_ids: frozenset[str],
         required_quantitative_metric_keys: frozenset[str] | None = None,
         storage: MaterialStorageClient | None = None,
     ) -> None:
@@ -266,7 +254,6 @@ class MaterialWorkspaceService:
         self.report_id = report_id
         self.report_contract_version = report_contract_version
         self.knowledge_package = knowledge_package
-        self.allowed_report_section_ids = allowed_report_section_ids
         self.required_quantitative_metric_keys = required_quantitative_metric_keys
         self.adapter = LightweightReportInputAdapter(knowledge_package)
         self.workspace_adapter_id = self.adapter.adapter_id
@@ -345,22 +332,7 @@ class MaterialWorkspaceService:
             report_id=self.report_id,
         )
 
-    def _validate_scope(
-        self, scope_kind: ScopeKind, report_section_ids: tuple[str, ...]
-    ) -> None:
-        if len(report_section_ids) != len(set(report_section_ids)):
-            raise MaterialRequestError("议题范围不得重复")
-        if scope_kind == "topics" and not report_section_ids:
-            raise MaterialRequestError("议题资料必须至少选择一个议题")
-        if scope_kind != "topics" and report_section_ids:
-            raise MaterialRequestError("仅议题资料可以指定报告议题")
-        unknown = set(report_section_ids) - self.allowed_report_section_ids
-        if unknown:
-            raise MaterialAccessDeniedError(f"当前报告不能访问议题：{sorted(unknown)}")
-
-    async def _typed_snapshot(
-        self, *, include_source_content: bool = True
-    ) -> MaterialSnapshot:
+    async def _typed_snapshot(self) -> MaterialSnapshot:
         workspace = await self._workspace()
         try:
             async with self.pool.acquire() as connection:
@@ -371,7 +343,6 @@ class MaterialWorkspaceService:
                         connection,
                         account_id=self.account_id,
                         workspace_id=workspace.id,
-                        include_source_content=include_source_content,
                     )
         except material_dal.MaterialOwnershipError as error:
             raise MaterialNotFoundError("报告资料工作区不存在") from error
@@ -386,7 +357,6 @@ class MaterialWorkspaceService:
                     connection,
                     account_id=self.account_id,
                     workspace_id=workspace.id,
-                    include_source_content=False,
                 )
                 report = await reports_dal.get_state(
                     connection, self.account_id, self.report_id
@@ -414,7 +384,6 @@ class MaterialWorkspaceService:
                     connection,
                     account_id=self.account_id,
                     workspace_id=workspace.id,
-                    include_source_content=False,
                 )
                 report = await reports_dal.get_state(
                     connection, self.account_id, self.report_id
@@ -424,65 +393,6 @@ class MaterialWorkspaceService:
             report.state,
             report_state_seq=report.state_seq,
         )["scope_summaries"]
-
-    async def get_source_content(self, source_id: UUID) -> dict:
-        """按需返回单份清洗内容；高频 workspace snapshot 不携带全文。"""
-        workspace = await self._workspace()
-        try:
-            source = await material_dal.get_source(
-                self.pool,
-                account_id=self.account_id,
-                workspace_id=workspace.id,
-                source_id=source_id,
-            )
-        except material_dal.MaterialOwnershipError as error:
-            raise MaterialNotFoundError("资料不存在") from error
-        if source.status == "deleted":
-            raise MaterialNotFoundError("资料不存在")
-        projected = self._project_source(source, include_content=True)
-        return {
-            "source_id": projected["id"],
-            "normalized_material": projected["normalized_material"],
-        }
-
-    async def upload_sources(
-        self,
-        files: list[UploadFile],
-        *,
-        scope_kind: Literal["profile", "topics", "uncertain"],
-        report_section_ids: tuple[str, ...],
-    ) -> dict:
-        self._validate_scope(scope_kind, report_section_ids)
-        if not 1 <= len(files) <= 10:
-            raise MaterialRequestError("每批必须上传 1 至 10 份资料")
-        workspace = await self._workspace()
-        batch_id = uuid4()
-        queue: asyncio.Queue[UploadFile] = asyncio.Queue()
-        for upload in files:
-            queue.put_nowait(upload)
-
-        async def consume() -> None:
-            while True:
-                try:
-                    upload = queue.get_nowait()
-                except asyncio.QueueEmpty:
-                    return
-                try:
-                    await self._upload_one(
-                        upload,
-                        workspace_id=workspace.id,
-                        batch_id=batch_id,
-                        scope_kind=scope_kind,
-                        report_section_ids=report_section_ids,
-                    )
-                finally:
-                    queue.task_done()
-
-        await asyncio.gather(
-            *(consume() for _ in range(min(material_ingress_max_concurrency(), len(files))))
-        )
-        projected = await self.get_snapshot()
-        return projected
 
     @staticmethod
     def report_file_ingress_policy(package: KnowledgePackage) -> ReportFileIngressPolicy:
@@ -622,7 +532,7 @@ class MaterialWorkspaceService:
             account_id=self.account_id,
             workspace_id=workspace.id,
         )
-        snapshot = await self._typed_snapshot(include_source_content=False)
+        snapshot = await self._typed_snapshot()
         sources_by_id = {source.id: source for source in snapshot.sources}
         from sustainability_desk.persistence.material_agent_pipeline import (
             list_current_file_agent_runs,
@@ -1414,169 +1324,6 @@ class MaterialWorkspaceService:
         await self._synchronize_mapping_runs()
         return await self.get_report_file_intake()
 
-    async def _upload_one(
-        self,
-        upload: UploadFile,
-        *,
-        workspace_id: UUID,
-        batch_id: UUID,
-        scope_kind: Literal["profile", "topics", "uncertain"],
-        report_section_ids: tuple[str, ...],
-    ) -> None:
-        """处理一个文件；调用方固定并发数，因此每个 worker 最多持有一份文件字节。"""
-
-        filename = upload.filename or "未命名文件"
-        try:
-            data = await upload.read(MAX_FILE_BYTES + 1)
-            validated, route_step = await asyncio.to_thread(
-                self._validate_and_route_upload,
-                filename,
-                upload.content_type or "application/octet-stream",
-                data,
-            )
-        except (MaterialFileError, MaterialParseError):
-            decision = self._ingress_decision(
-                batch_id=batch_id,
-                filename=filename,
-                status="rejected",
-                reason_code="file_rejected",
-            )
-            await material_dal.record_ingress_decisions(
-                self.pool,
-                account_id=self.account_id,
-                workspace_id=workspace_id,
-                decisions=(decision,),
-            )
-            return
-
-        object_path = self._storage_client().object_path(
-            self.account_id, workspace_id, uuid4(), validated.kind
-        )
-        try:
-            source = await material_dal.reserve_source_upload(
-                self.pool,
-                account_id=self.account_id,
-                workspace_id=workspace_id,
-                source_label=validated.filename,
-                object_path=object_path,
-                file=validated,
-                scope_kind=scope_kind,
-                report_section_ids=report_section_ids,
-                route_step=route_step,
-            )
-        except material_dal.MaterialDuplicateSourceError:
-            existing = await material_dal.get_active_source_by_sha256(
-                self.pool,
-                account_id=self.account_id,
-                workspace_id=workspace_id,
-                sha256=validated.sha256,
-            )
-            if existing is None:
-                raise MaterialConflictError("重复资料的现有 Source 无法读取")
-            decision = self._ingress_decision(
-                batch_id=batch_id,
-                filename=filename,
-                status="reused",
-                reason_code="duplicate_reused",
-                source_id=existing.id,
-                sha256=existing.sha256,
-            )
-            await material_dal.reuse_source_and_record_ingress(
-                self.pool,
-                account_id=self.account_id,
-                workspace_id=workspace_id,
-                sha256=existing.sha256,
-                decision=decision,
-            )
-            return
-
-        try:
-            await self._storage_client().upload(
-                object_path, data, validated.media_type
-            )
-            decision = self._ingress_decision(
-                batch_id=batch_id,
-                filename=filename,
-                status="accepted",
-                reason_code="admitted",
-                source_id=source.id,
-                sha256=source.sha256,
-            )
-            await material_dal.finalize_source_upload(
-                self.pool,
-                account_id=self.account_id,
-                workspace_id=workspace_id,
-                source_id=source.id,
-                ingress_decision=decision,
-            )
-        except MaterialStorageError as error:
-            _log_upload_failure(
-                stage="storage",
-                workspace_id=workspace_id,
-                source_id=source.id,
-                error=error,
-            )
-            decision = self._ingress_decision(
-                batch_id=batch_id,
-                filename=filename,
-                status="rejected",
-                reason_code="storage_failed",
-                source_id=source.id,
-                sha256=source.sha256,
-            )
-            await self._mark_upload_failed(
-                workspace_id,
-                source.id,
-                stage="storage",
-                reason=_STORAGE_FAILURE_REASON,
-                retryable=False,
-                ingress_decision=decision,
-            )
-        except Exception as error:
-            # 兜底分支覆盖数据库写入等非存储故障；asyncpg 的错误文本含表名与约束名，
-            # 只进日志。
-            _log_upload_failure(
-                stage="upload",
-                workspace_id=workspace_id,
-                source_id=source.id,
-                error=error,
-            )
-            decision = self._ingress_decision(
-                batch_id=batch_id,
-                filename=filename,
-                status="rejected",
-                reason_code="upload_failed",
-                source_id=source.id,
-                sha256=source.sha256,
-            )
-            await self._mark_upload_failed(
-                workspace_id,
-                source.id,
-                stage="upload",
-                reason=_UPLOAD_FAILURE_REASON,
-                retryable=True,
-                ingress_decision=decision,
-            )
-
-    def _validate_and_route_upload(
-        self,
-        filename: str,
-        content_type: str,
-        data: bytes,
-    ) -> tuple[ValidatedMaterialFile, ProcessingStep]:
-        validated = validate_material_file(
-            filename=filename,
-            content_type=content_type,
-            data=data,
-        )
-        route_step = self._route_source(
-            validated.kind,
-            validated.sha256,
-            data,
-            pdf_page_count=validated.pdf_page_count,
-        )
-        return validated, route_step
-
     async def _mark_upload_failed(
         self,
         workspace_id: UUID,
@@ -1611,33 +1358,6 @@ class MaterialWorkspaceService:
             return
 
     @staticmethod
-    def _route_source(
-        kind: str,
-        sha256: str,
-        data: bytes,
-        *,
-        pdf_page_count: int | None = None,
-    ) -> ProcessingStep:
-        now = datetime.now(timezone.utc)
-        decision = route_material_source(
-            kind=kind,
-            data=data,
-            pdf_page_count=pdf_page_count,
-        )
-        return ProcessingStep(
-            step="routed",
-            processor="deterministic",
-            status="succeeded",
-            parser=decision.parser,
-            route=decision.route,
-            input_fingerprint=sha256,
-            output_fingerprint=sha256,
-            started_at=now,
-            completed_at=now,
-            message=decision.message,
-        )
-
-    @staticmethod
     def _ingress_decision(
         *,
         batch_id: UUID,
@@ -1663,31 +1383,6 @@ class MaterialWorkspaceService:
             source_id=source_id,
             sha256=sha256,
         )
-
-    async def update_source_metadata(
-        self,
-        source_id: UUID,
-        *,
-        scope_kind: ScopeKind,
-        report_section_ids: tuple[str, ...],
-    ) -> dict:
-        if scope_kind == "report":
-            raise MaterialRequestError("文件分类不支持全报告范围")
-        self._validate_scope(scope_kind, report_section_ids)
-        workspace = await self._workspace()
-        try:
-            await material_dal.update_source_metadata(
-                self.pool,
-                account_id=self.account_id,
-                workspace_id=workspace.id,
-                source_id=source_id,
-                scope_kind=scope_kind,
-                report_section_ids=report_section_ids,
-            )
-        except material_dal.MaterialStateConflictError as error:
-            raise MaterialConflictError(str(error)) from error
-        except material_dal.MaterialOwnershipError as error:
-            raise MaterialNotFoundError("资料不存在") from error
 
     async def record_source_review_decision(
         self,
@@ -1720,89 +1415,6 @@ class MaterialWorkspaceService:
             material_dal.MaterialStateConflictError,
         ) as error:
             raise MaterialConflictError("资料状态已变化，请刷新后重试") from error
-        return await self.get_snapshot()
-
-    async def delete_source(self, source_id: UUID) -> dict:
-        workspace = await self._workspace()
-        try:
-            source = await material_dal.get_source_deletion_target(
-                self.pool,
-                account_id=self.account_id,
-                workspace_id=workspace.id,
-                source_id=source_id,
-            )
-        except material_dal.MaterialOwnershipError as error:
-            raise MaterialNotFoundError("资料不存在") from error
-        if source.status == "deleted":
-            return await self.get_snapshot()
-        try:
-            if not self._storage_rejected_before_object_write(source):
-                await self._delete_or_ignore_missing(source.object_path)
-        except MaterialStorageError as error:
-            raise MaterialServiceUnavailableError(
-                "原文件删除失败，系统未把资料标记为已删除；请稍后重试"
-            ) from error
-        try:
-            await material_dal.delete(
-                self.pool,
-                account_id=self.account_id,
-                workspace_id=workspace.id,
-                source_id=source_id,
-            )
-        except material_dal.MaterialOwnershipError as error:
-            raise MaterialNotFoundError("资料不存在") from error
-        except asyncpg.PostgresError as error:
-            raise MaterialServiceUnavailableError(
-                "原文件已删除，但资料状态同步失败；请再次删除以完成同步"
-            ) from error
-        return await self.get_snapshot()
-
-    @staticmethod
-    def _storage_rejected_before_object_write(source: MaterialSourceDeletionTarget) -> bool:
-        """识别已由 Storage 明确拒绝、从未创建主对象的失败上传。"""
-
-        return (
-            source.status == "failed"
-            and source.error is not None
-            and source.error.failure_stage == "storage"
-            and "invalid_mime_type" in source.error.reason
-        )
-
-    async def _delete_or_ignore_missing(self, object_path: str) -> None:
-        try:
-            await self._storage_client().delete(object_path)
-        except MaterialStorageError as error:
-            if "HTTP 404" not in str(error):
-                raise
-
-    async def update_topic_primary_input_mode(
-        self,
-        report_section_id: str,
-        *,
-        primary_input_mode: Literal["materials", "questions"],
-        base_workspace_state_seq: int,
-    ) -> dict:
-        """保存议题的首选收集路径；另一条路径仍可作为补充，不改写既有输入。"""
-        if report_section_id not in self.allowed_report_section_ids:
-            raise MaterialAccessDeniedError("当前报告不能访问该议题")
-        snapshot = await self._typed_snapshot()
-        if snapshot.workspace.state_seq != base_workspace_state_seq:
-            raise MaterialConflictError("资料工作区已在别处更新，请刷新后重试")
-        modes = dict(snapshot.workspace.state.topic_primary_input_modes)
-        modes[report_section_id] = primary_input_mode
-        state = snapshot.workspace.state.model_copy(
-            update={"topic_primary_input_modes": modes}
-        )
-        await self._commit_workspace_mutation(
-            workspace_id=snapshot.workspace.id,
-            base_state_seq=base_workspace_state_seq,
-            state=state,
-            event_type="topic_primary_input_mode_updated",
-            payload={
-                "reportSectionId": report_section_id,
-                "primaryInputMode": primary_input_mode,
-            },
-        )
         return await self.get_snapshot()
 
     async def update_report_primary_input_mode(
@@ -1842,35 +1454,6 @@ class MaterialWorkspaceService:
         except reports_dal.StateConflictError as exc:
             raise MaterialConflictError("报告已在别处更新，请刷新后重试") from exc
         return await self.get_snapshot()
-
-    async def _commit_workspace_mutation(
-        self,
-        *,
-        workspace_id: UUID,
-        base_state_seq: int,
-        state: WorkspaceState,
-        event_type: str,
-        payload: dict,
-    ) -> int:
-        """把状态 CAS 与审计事件作为一个数据库事实提交；无后台任务入队副作用。"""
-        try:
-            result = await material_dal.mutate_workspace(
-                self.pool,
-                account_id=self.account_id,
-                workspace_id=workspace_id,
-                base_state_seq=base_state_seq,
-                state=state,
-                actor="user",
-                event_type=event_type,
-                event_payload=payload,
-            )
-        except material_dal.MaterialStateConflictError as error:
-            raise MaterialConflictError(
-                "资料工作区已在别处更新，请刷新后重试"
-            ) from error
-        except material_dal.MaterialOwnershipError as error:
-            raise MaterialNotFoundError("资料工作区不存在") from error
-        return result.state_seq
 
     def _project_snapshot(
         self,
@@ -1941,26 +1524,9 @@ class MaterialWorkspaceService:
         self,
         source: MaterialSource,
         *,
-        include_content: bool = False,
         review_decision: MaterialSourceReviewDecision | None = None,
     ) -> dict:
         material = source.normalized_material
-        segments: list[dict] = []
-        if material is not None:
-            for fragment in material.fragments:
-                item = {
-                    "id": fragment.fragment_id,
-                    "kind": fragment.kind,
-                    "locator": fragment.locator.model_dump(mode="json"),
-                    "quality_flags": [],
-                }
-                if fragment.kind == "table":
-                    item["markdown"] = fragment.text
-                elif fragment.kind == "image_observation":
-                    item["text"] = fragment.description
-                else:
-                    item["text"] = fragment.text
-                segments.append(item)
         fragment_count = source.normalized_fragment_count
         fragment_kinds = source.normalized_fragment_kinds
         if material is not None:
@@ -2014,15 +1580,7 @@ class MaterialWorkspaceService:
             "normalized_material_fingerprint": (
                 source.normalized_material_fingerprint
             ),
-            "normalized_material": (
-                {
-                    "segments": segments,
-                    "review_markdown": material.render_text(),
-                    "quality_flags": material.warnings,
-                }
-                if material is not None and include_content
-                else None
-            ),
+            "normalized_material": None,
             "processing_steps": [
                 {
                     "id": f"{source.id}:{index}",

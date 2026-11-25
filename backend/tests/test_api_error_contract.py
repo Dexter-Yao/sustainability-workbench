@@ -4,12 +4,16 @@ from __future__ import annotations
 
 import json
 import re
+from io import BytesIO
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import asyncpg
 import httpx
 import pytest
+from fastapi import UploadFile
 from httpx import ASGITransport
 
 from sustainability_desk.api.app import app
@@ -177,20 +181,59 @@ def test_api_error_builds_typed_detail_without_internal_context() -> None:
     assert account_id not in str(exc.detail)
 
 
-def test_material_upload_failure_reasons_are_clean_user_text() -> None:
-    """资料上传失败原因是用户可见文案（design.md §7.3），不得来自异常字符串。
+async def test_material_upload_failure_reasons_are_clean_user_text(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The active file intake persists safe text for a storage failure."""
 
-    它经 200 响应的 error_message / parse_failure_reason 投影到界面，前端的错误解析
-    完全绕不到，因此必须在写入点就是干净文案。曾写入 `str(error)`：存储层带 Supabase
-    原始响应体与 `{account_id}/{workspace_id}/{source_id}` 三段 UUID 对象路径，
-    兜底分支带 asyncpg 的表名与唯一约束名。
-    """
-
+    from knowledge_package_fixtures import SSE_PACKAGE
     from sustainability_desk.material import workspace as mws
+    from sustainability_desk.material.intake.models import UserFileDeclaration, ValidatedMaterialFile
+    from sustainability_desk.material.intake.storage import MaterialStorageError
 
-    for reason in (mws._STORAGE_FAILURE_REASON, mws._UPLOAD_FAILURE_REASON):
-        assert reason, "失败原因不能为空——用户需要知道发生了什么"
-        assert_clean_user_message(reason, context="资料上传失败原因")
+    object_path = f"{uuid4()}/{uuid4()}/{uuid4()}.docx"
+    source = SimpleNamespace(id=uuid4(), sha256="a" * 64)
+    storage = SimpleNamespace(
+        object_path=lambda *_: object_path,
+        upload=AsyncMock(side_effect=MaterialStorageError(f"Storage HTTP 500: {object_path}")),
+    )
+    service = mws.MaterialWorkspaceService(
+        pool=object(),
+        account_id=uuid4(),
+        report_id=uuid4(),
+        report_contract_version="contract-1",
+        knowledge_package=SSE_PACKAGE,
+        storage=storage,
+    )
+    file = ValidatedMaterialFile(
+        filename="sample.docx",
+        kind="docx",
+        media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        size_bytes=7,
+        sha256=source.sha256,
+    )
+    monkeypatch.setattr(mws, "validate_material_file", lambda **_: file)
+    monkeypatch.setattr(
+        mws.material_dal, "reserve_report_file_upload", AsyncMock(return_value=(source, None, False))
+    )
+    record_failure = AsyncMock()
+    monkeypatch.setattr(mws.material_dal, "fail_source_upload", record_failure)
+
+    decision = await service._upload_report_file(
+        UploadFile(BytesIO(b"fixture"), filename=file.filename),
+        declaration=UserFileDeclaration(
+            role="semantic_material", description="", topic_tags=["uncertain"]
+        ),
+        workspace_id=uuid4(),
+        batch_id=uuid4(),
+    )
+
+    assert decision.reason_code == "storage_failed"
+    record_failure.assert_awaited_once()
+    error = record_failure.await_args.kwargs["error"]
+    assert error.reason and error.next_action
+    assert_clean_user_message(error.reason, context="资料上传失败原因")
+    assert_clean_user_message(error.next_action, context="资料上传失败后的提示")
 
 
 def test_material_service_never_writes_exception_text_into_failure_reason() -> None:

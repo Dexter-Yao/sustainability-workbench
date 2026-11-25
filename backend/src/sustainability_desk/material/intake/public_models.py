@@ -222,11 +222,6 @@ class MaterialWorkspaceProjection(StrictModel):
     ingress_receipts: list[MaterialIngressReceipt] = Field(default_factory=list)
 
 
-class MaterialSourceContentProjection(StrictModel):
-    source_id: UUID
-    normalized_material: NormalizedMaterialProjection | None
-
-
 class CertificateFactProjection(StrictModel):
     """证书事实的用户可见投影；字段与入口解析同名，供资料处理页核对与更正。"""
 
@@ -340,6 +335,5 @@ class MaterialApiContracts(StrictModel):
     """前端生成类型使用的资料 API 合同集合；不作为业务请求载荷。"""
 
     workspace: MaterialWorkspaceProjection
-    source_content: MaterialSourceContentProjection
     file_declaration: UserFileDeclaration
     report_file_intake: ReportFileIntakeProjection

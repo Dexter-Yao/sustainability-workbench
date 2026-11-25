@@ -1060,31 +1060,6 @@
       "title": "MaterialSetConfirmationProjection",
       "type": "object"
     },
-    "MaterialSourceContentProjection": {
-      "additionalProperties": false,
-      "properties": {
-        "source_id": {
-          "format": "uuid",
-          "type": "string"
-        },
-        "normalized_material": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/NormalizedMaterialProjection"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        }
-      },
-      "required": [
-        "source_id",
-        "normalized_material"
-      ],
-      "title": "MaterialSourceContentProjection",
-      "type": "object"
-    },
     "MaterialSourceProjection": {
       "additionalProperties": false,
       "properties": {
@@ -2177,9 +2152,6 @@
     "workspace": {
       "$ref": "#/$defs/MaterialWorkspaceProjection"
     },
-    "source_content": {
-      "$ref": "#/$defs/MaterialSourceContentProjection"
-    },
     "file_declaration": {
       "$ref": "#/$defs/UserFileDeclaration"
     },
@@ -2189,7 +2161,6 @@
   },
   "required": [
     "workspace",
-    "source_content",
     "file_declaration",
     "report_file_intake"
   ],

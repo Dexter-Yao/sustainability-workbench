@@ -6,6 +6,7 @@ from uuid import uuid4
 
 import pytest
 from pydantic import ValidationError
+from pydantic_ai.models.test import TestModel as StubModel
 
 from sustainability_desk.material.intake.file_agent_contract import (
     FileDossier,
@@ -123,7 +124,8 @@ def test_mapping_harness_resolves_aliases_to_frozen_material_ids() -> None:
     )
 
 
-def test_mapping_agent_has_no_domain_mutation_tools() -> None:
+def test_mapping_agent_has_no_domain_mutation_tools(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("sustainability_desk.llm.client.build_model", lambda _: StubModel())
     agent = build_mapping_agent(texts=MAPPING_TEXTS)
 
     assert not agent._function_toolset.tools

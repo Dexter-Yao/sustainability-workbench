@@ -6,7 +6,6 @@ import Ajv, { type ErrorObject, type ValidateFunction } from "ajv";
 import schema from "./material-workspace.schema.json";
 import type {
   ReportFileIntakeProjection,
-  MaterialSourceContentProjection,
   MaterialWorkspaceProjection,
 } from "./material-workspace.generated";
 
@@ -27,9 +26,6 @@ ajv.addSchema(schema, schemaId);
 
 const validateWorkspace: ValidateFunction<MaterialWorkspaceProjection> = ajv.compile({
   $ref: `${schemaId}#/$defs/MaterialWorkspaceProjection`,
-});
-const validateSourceContent: ValidateFunction<MaterialSourceContentProjection> = ajv.compile({
-  $ref: `${schemaId}#/$defs/MaterialSourceContentProjection`,
 });
 const validateReportFileIntake: ValidateFunction<ReportFileIntakeProjection> = ajv.compile({
   $ref: `${schemaId}#/$defs/ReportFileIntakeProjection`,
@@ -54,12 +50,6 @@ function parseContract<T>(
 
 export function parseMaterialWorkspace(value: unknown): MaterialWorkspaceProjection {
   return parseContract("资料工作区", validateWorkspace, value);
-}
-
-export function parseMaterialSourceContent(
-  value: unknown,
-): MaterialSourceContentProjection {
-  return parseContract("资料清洗内容", validateSourceContent, value);
 }
 
 export function parseReportFileIntake(value: unknown): ReportFileIntakeProjection {

@@ -7,25 +7,17 @@ import {
   confirmMaterialSet,
   fetchMaterialWorkspace,
   fetchReportFileIntake,
-  MATERIAL_MAX_FILE_BYTES,
-  locatorLabel,
-  materialSourceMatchesScope,
-  projectLatestMaterialIngressBatch,
   removeReportFile,
   restoreReportFile,
   uploadReportFiles,
-  selectMaterialWorkspaceSnapshot,
   selectReportFileIntakeSnapshot,
-  validateMaterialFiles,
   type MaterialWorkspaceSnapshot,
-  type MaterialSource,
   type ReportFileIntake,
 } from "./material-workspace-api";
 import { parseMaterialWorkspace } from "./material-workspace-contract";
 
 vi.mock("./supabase", () => ({ accessToken: async () => "test-token" }));
 
-const file = (name: string, size = 100): Pick<File, "name" | "size"> => ({ name, size });
 const workspace = (
   reportId: string,
   stateSeq: number,
@@ -91,25 +83,6 @@ describe("material workspace browser contract", () => {
     );
   });
 
-  it("只接受当前报告的单调快照，避免旧轮询覆盖 mutation 结果", () => {
-    const current = workspace("report-1", 8, 20);
-    const stalePoll = workspace("report-1", 9, 19);
-    const currentPoll = workspace("report-1", 8, 20);
-    const nextMutation = workspace("report-1", 8, 21);
-    const nextReportEdit = {
-      ...workspace("report-1", 8, 20),
-      report_state_seq: 9,
-    };
-    const otherReport = workspace("report-2", 99);
-
-    expect(selectMaterialWorkspaceSnapshot(current, stalePoll, "report-1")).toBe(current);
-    expect(selectMaterialWorkspaceSnapshot(current, currentPoll, "report-1")).toBe(current);
-    expect(selectMaterialWorkspaceSnapshot(current, nextMutation, "report-1")).toBe(nextMutation);
-    expect(selectMaterialWorkspaceSnapshot(current, nextReportEdit, "report-1")).toBe(nextReportEdit);
-    expect(selectMaterialWorkspaceSnapshot(current, otherReport, "report-1")).toBe(current);
-    expect(selectMaterialWorkspaceSnapshot(null, otherReport, "report-1")).toBeNull();
-  });
-
   it("报告文件准入快照只接受较新序号，乱序旧响应不覆盖当前状态", () => {
     const intakeSnapshot = (
       reportId: string,
@@ -135,89 +108,6 @@ describe("material workspace browser contract", () => {
     expect(selectReportFileIntakeSnapshot(null, nextMutation, "report-1")).toBe(nextMutation);
   });
 
-  it("同版本快照以持久化 ingress receipts 判断新旧，不再依赖瞬时上传错误", () => {
-    const rejectedReceipt = {
-      receipt_id: "00000000-0000-4000-8000-000000000021",
-      batch_id: "00000000-0000-4000-8000-000000000022",
-      filename: "oversized.pdf",
-      status: "rejected" as const,
-      reason_code: "file_rejected" as const,
-      message: "文件超过准入大小上限。",
-      next_action: "压缩文件后重新上传。",
-    };
-    const current = {
-      ...workspace("report-1", 8, 20),
-      ingress_receipts: [rejectedReceipt],
-    };
-    const sameReceipts = {
-      ...workspace("report-1", 8, 20),
-      ingress_receipts: [rejectedReceipt],
-    };
-    const nextReceipt = {
-      ...workspace("report-1", 8, 20),
-      ingress_receipts: [
-        rejectedReceipt,
-        {
-          ...rejectedReceipt,
-          receipt_id: "00000000-0000-4000-8000-000000000023",
-          filename: "damaged.docx",
-        },
-      ],
-    };
-
-    expect(selectMaterialWorkspaceSnapshot(current, sameReceipts, "report-1")).toBe(current);
-    expect(selectMaterialWorkspaceSnapshot(current, nextReceipt, "report-1")).toBe(nextReceipt);
-  });
-
-  it("只按响应最后一个 batch_id 投影本批准入结果", () => {
-    const snapshot = {
-      ...workspace("report-1", 8, 20),
-      ingress_receipts: [
-        {
-          receipt_id: "00000000-0000-4000-8000-000000000031",
-          batch_id: "00000000-0000-4000-8000-000000000032",
-          filename: "history.pdf",
-          status: "rejected" as const,
-          reason_code: "file_rejected" as const,
-          message: "历史拒绝。",
-          next_action: "历史下一步。",
-        },
-        {
-          receipt_id: "00000000-0000-4000-8000-000000000033",
-          batch_id: "00000000-0000-4000-8000-000000000034",
-          filename: "accepted.docx",
-          status: "accepted" as const,
-          reason_code: "admitted" as const,
-          source_id: "00000000-0000-4000-8000-000000000035",
-          sha256: "a".repeat(64),
-          message: "已上传。",
-          next_action: "等待解析。",
-        },
-        {
-          receipt_id: "00000000-0000-4000-8000-000000000036",
-          batch_id: "00000000-0000-4000-8000-000000000034",
-          filename: "rejected.xlsx",
-          status: "rejected" as const,
-          reason_code: "upload_failed" as const,
-          message: "上传流程失败。",
-          next_action: "重新上传。",
-        },
-      ],
-    };
-
-    const batch = projectLatestMaterialIngressBatch(snapshot);
-
-    expect(batch.batchId).toBe("00000000-0000-4000-8000-000000000034");
-    expect(batch.receipts.map((receipt) => receipt.filename)).toEqual([
-      "accepted.docx",
-      "rejected.xlsx",
-    ]);
-    expect(batch.receivedCount).toBe(1);
-    expect(batch.rejectedReceipts.map((receipt) => receipt.filename)).toEqual([
-      "rejected.xlsx",
-    ]);
-  });
-
   it("在 HTTP 边界拒绝缺少公共合同字段的快照", () => {
     const invalid = {
       ...workspace("00000000-0000-4000-8000-000000000002", 1),
@@ -226,47 +116,6 @@ describe("material workspace browser contract", () => {
     expect(() => parseMaterialWorkspace(invalid)).toThrow(
       "资料工作区响应不符合资料工作区合同",
     );
-  });
-
-  it("接受 MLP 文件并在旧 Office、未知格式、超限和超量时明确失败", () => {
-    expect(validateMaterialFiles([file("report.pdf"), file("ledger.xlsx"), file("photo.jpeg")])).toBeNull();
-    expect(validateMaterialFiles([file("old.doc")])).toContain("转换为 .docx");
-    expect(validateMaterialFiles([file("archive.zip")])).toContain("格式不受支持");
-    expect(validateMaterialFiles([file("large.pdf", MATERIAL_MAX_FILE_BYTES + 1)])).toContain("20MB");
-    expect(validateMaterialFiles(Array.from({ length: 11 }, (_, index) => file(`${index}.png`)))).toContain("最多上传 10");
-  });
-
-  it("按 typed locator 生成人类可核验的位置", () => {
-    expect(locatorLabel({ kind: "pdf_page", page: 7 })).toBe("第 7 页");
-    expect(locatorLabel({ kind: "docx_table", table_index: 2, row_start: 3, row_end: 5 })).toBe("表格 2 · 第 3–5 行");
-    expect(locatorLabel({ kind: "xlsx_range", sheet_name: "员工", cell_range: "B2:D9" })).toBe("员工 · B2:D9");
-    expect(locatorLabel({ kind: "image_region", region_label: "右上角印章" })).toBe("图片区域 右上角印章");
-  });
-
-  it("资料来源只进入声明的 scope，不把暂未归属资料泄漏到议题", () => {
-    const source = {
-      id: "source-1",
-      filename: "待归属资料.docx",
-      content_type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-      size_bytes: 100,
-      sha256: "a".repeat(64),
-      scope: { kind: "uncertain", report_section_ids: [] },
-      status: "ready",
-      content_availability: "available",
-      can_retry: false,
-      parse_result: {
-        status: "available",
-        fragment_count: 2,
-        fragment_kinds: ["text", "table"],
-        summary: "已取得 2 个可定位片段（text、table）。",
-      },
-      processing_steps: [],
-      created_at: "2026-07-23T00:00:00Z",
-      updated_at: "2026-07-23T00:00:00Z",
-    } satisfies MaterialSource;
-    expect(materialSourceMatchesScope(source, { kind: "uncertain", report_section_ids: [] })).toBe(true);
-    expect(materialSourceMatchesScope(source, { kind: "topics", report_section_ids: ["climate_change"] })).toBe(false);
-    expect(materialSourceMatchesScope(source, { kind: "report", report_section_ids: [] })).toBe(true);
   });
 
   it("报告文件入口只提交逐文件声明，不泄露旧用途或范围语义", async () => {
