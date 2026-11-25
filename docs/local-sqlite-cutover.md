@@ -33,3 +33,15 @@
 | 本机启动与会话 | 授权与同源浏览器入口、运行命令候选和合成验证 | 独立进程与临时数据目录验证首次打开、退出、失败授权、重开和回环边界。按项目设计和知识库核查现有重开与人工确认流程，阶段内隔离验证公开接口候选 |
 
 三个会话只用各自的临时应用数据目录、未占用端口和合成资料。共用事务文件、旧卷、`api/app.py`、全局安装说明与验证钩子由主会话维护。切换时先合成报告与任务持久化，再接入启动与会话，通过公开入口验证重启恢复和正式 Word。数据库用例应实际运行，SQLite 阶段不以连接失败跳过。模型任务验收使用合成回放。
+
+### SQLite 后台队列切片
+
+`worker_runs` 持有 File Agent、Image Agent、Mapping 和整份报告生成的调度状态。启动时在报告表之后调用 `create_worker_queue_schema`，其复合外键引用 `reports(id, account_id)`。资料输入、检查点、资料集合快照、生成结果和报告正文由各自的领域持久化拥有。调度模块接收同一个 SQLite 写事务的连接，允许入队与领域输入、回收与事件、完成与领域写入分别原子提交。[SQLite 队列实现](../backend/src/sustainability_desk/persistence/sqlite_worker_queue.py)
+
+现有 worker 在排空前与定时轮询中回收过期租约。继续沿用尝试预算，有余量时回到队列，耗尽时留下 `lease_expired_after_max_attempts`。SQLite 领取时签发新令牌，续租与完成均核验当前尝试、报告归属、令牌和到期时刻。完成判定应先于同事务内的领域写入。此处采用 Vault《好 Harness 依靠按需披露与及时纠偏》第 30–40、58–68 行的做法，以持久状态和提交前校验把中断处理留在代码侧，并用独立连接与合成副作用验收。[现有 worker 回收](../backend/src/sustainability_desk/material/agent_worker.py#L168) · [资料队列回收](../backend/src/sustainability_desk/persistence/material_agent_pipeline.py#L1285) · [报告队列回收](../backend/src/sustainability_desk/persistence/lightweight_report_generations.py#L777) · [隔离验收](../backend/tests/test_sqlite_worker_queue.py)
+
+正式接入还需补齐三处。
+
+- File、Image 和 Mapping 的适配器在同一事务内选择并领取，读取各自的类型化输入。完成时复核正式资料状态，并随调度终态落库档案、检查点、采用决定或失败收据。接入时覆盖显式重试、需要人工处理与被替代的状态。[File 领取](../backend/src/sustainability_desk/persistence/material_agent_pipeline.py#L368) · [Image 领取](../backend/src/sustainability_desk/persistence/material_agent_pipeline.py#L660) · [Mapping 领取](../backend/src/sustainability_desk/persistence/material_agent_pipeline.py#L1070)
+- 整份报告的适配器在领取的写事务中确认当前快照和必需证据就绪，再传入候选运行 ID。完成时继续验证冻结输入、预期块、诊断守卫和产物合同，在通过租约校验的同一写事务调用 V4 比较并更新原语，并写运行修订、产物元数据及事件。回收返回的耗尽记录可由适配器在原事务追加失败事件。模型和文件渲染在事务外执行。[报告领取](../backend/src/sustainability_desk/persistence/lightweight_report_generations.py#L366) · [报告完成](../backend/src/sustainability_desk/persistence/lightweight_report_generations.py#L562)
+- 整节重写继续经请求预留批次。接入时复用其配额、幂等及过期状态，在同一个写事务校验预留与报告归属并调用共用 V4 比较并更新原语，同时提交批次结果和报告事件。[整节预留](../backend/src/sustainability_desk/persistence/section_generations.py#L197) · [整节完成](../backend/src/sustainability_desk/persistence/section_generations.py#L465)
