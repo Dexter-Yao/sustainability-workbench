@@ -184,8 +184,9 @@
   原文件、Dossier、旧映射或旧报告 lineage；替换产生新的来源 revision。永久隐私删除是另一项
   未实现的权限与存储操作，不能复用移出接口。
 - 资料集确认：`MaterialWorkspace` 持有 `material_set_confirmed_at` 与确认时 active binding 集
-  （bindingId + 来源 sha256 + 声明 revisionId）的指纹。File Agent 只在用户显式确认（POST
-  `/api/reports/{report_id}/file-intake/confirm`，说明未齐则 409）后统一入队；上传、改说明、移出、恢复不再各自触发分析。
+  （bindingId + 来源 sha256 + 声明 revisionId）的指纹。保存文件说明后会尝试自动确认并统一入队；说明未齐时保持草稿。
+  「下一步：资料处理」也可显式确认或重试（POST `/api/reports/{report_id}/file-intake/confirm`，说明未齐则 409）。
+  普通上传、移出和恢复会改变资料集。带说明的排版素材可独立触发 Image Agent，问答路径同样适用。
   确认有效性为读取时派生（重算当前集合指纹比对），任何集合变更自动失效，无失效写路径；重新确认经
   file-agent 幂等键天然只重跑变化文件。生成资格同时受"资料确认"准备阻断项与
   `unfinished_file_agent_work()`（返回 `total` 与 `never_enqueued_binding_ids`）双层把守，
