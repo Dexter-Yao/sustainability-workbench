@@ -57,7 +57,11 @@ function showBlock(id) {
   if (chapter.id !== chapterId) selectChapter(chapter.id);
   const paragraph = locate(id);
   paragraph.scrollIntoView({ block: "center" });
-  paragraph.focus({ preventScroll: true });
+  focusBlock(id);
+}
+
+function focusBlock(id) {
+  locate(id)?.closest(".block")?.focus({ preventScroll: true });
 }
 
 function selectChapter(id) {
@@ -109,8 +113,7 @@ function drawInspector() {
     });
     const close = button(copy.selectionDismiss, () => {
       preview = null;
-      drawInspector();
-      locate(selectedId)?.focus();
+      focusBlock(selectedId);
     });
     const actions = node("div", "", { class: "selection-actions" });
     actions.append(attach, close);
@@ -118,7 +121,12 @@ function drawInspector() {
       node("blockquote", preview.text, reportLang), actions, outcome);
     inspector.append(panel);
   }
-  const evidence = findBlock(selectedId)?.evidence;
+  const block = findBlock(selectedId);
+  if (block?.kind === "paragraph") {
+    const status = !block.editable ? copy.locked : block.edited ? copy.edited : null;
+    if (status) inspector.append(node("p", status, { class: "support" }));
+  }
+  const evidence = block?.evidence;
   if (!evidence) {
     inspector.append(node("p", selectedId ? copy.noEvidence : copy.inspectHint, { class: "support" }));
     return;
@@ -130,63 +138,25 @@ function drawInspector() {
 }
 
 function paragraph(block) {
-  const wrapper = node("div", "", { class: "block", "data-block-id": block.id });
+  const wrapper = node("div", "", { class: "block", "data-block-id": block.id, tabindex: "-1" });
   const prose = node("p", edits.get(block.id) ?? block.text,
     { class: "prose", id: block.id, tabindex: "0", ...reportLang });
-  const controls = node("div", "", { class: "block-actions" });
-  const selectedControl = button(copy.select, () => {
-    if (selection?.id !== block.id) return;
-    const group = activeChapter().groups.find((entry) => entry.blocks.some((item) => item.id === block.id));
-    preview = { text: selection.text, chapter: [activeChapter().title, group.title].filter(Boolean).join(" › ") };
-    drawInspector();
-    inspector.querySelector(".selection button").focus({ preventScroll: true });
-    if (innerWidth <= 610) inspector.scrollIntoView({ block: "nearest" });
-  }, { "data-selection-control": "" });
-  // Preserve the DOM selection until the preview can capture it.
-  selectedControl.addEventListener("pointerdown", (event) => event.preventDefault());
-  selectedControl.hidden = true;
-
+  wrapper.addEventListener("focus", () => chooseBlock(block.id));
   prose.addEventListener("focus", () => chooseBlock(block.id));
   prose.addEventListener("pointerup", () => {
     if (selectedId !== block.id) chooseBlock(block.id);
   });
-  const editButton = block.editable ? button(copy.edit, () => startEdit()) : null;
-  const finishEdit = () => {
-    prose.removeAttribute("contenteditable");
-    prose.removeAttribute("role");
-    prose.removeAttribute("aria-label");
-    prose.removeAttribute("aria-multiline");
-    wrapper.dataset.editing = "false";
-    editButton.textContent = copy.edit;
-  };
-  const startEdit = () => {
-    if (wrapper.dataset.editing === "true") {
-      finishEdit();
-      prose.focus();
-      return;
-    }
-    if (busy) return;
+  wrapper.append(prose);
+  if (block.editable) {
     prose.contentEditable = "plaintext-only";
     prose.setAttribute("role", "textbox");
     prose.setAttribute("aria-label", copy.editField);
     prose.setAttribute("aria-multiline", "true");
-    wrapper.dataset.editing = "true";
-    editButton.textContent = copy.finish;
-    prose.focus();
-  };
-  if (block.editable) {
-    prose.addEventListener("dblclick", startEdit);
-    prose.addEventListener("blur", (event) => {
-      if (prose.isContentEditable && !controls.contains(event.relatedTarget)) finishEdit();
-    });
     prose.addEventListener("keydown", (event) => {
       if (event.isComposing || event.keyCode === 229) return;
-      if (event.key === "Enter" && !prose.isContentEditable) {
+      if (event.key === "Escape") {
         event.preventDefault();
-        startEdit();
-      } else if (event.key === "Escape" && prose.isContentEditable) {
-        event.preventDefault();
-        finishEdit();
+        focusBlock(block.id);
       }
     });
     prose.addEventListener("input", () => {
@@ -200,15 +170,23 @@ function paragraph(block) {
       }
       updateStatus();
     });
-    controls.append(editButton, selectedControl);
+    const selectedControl = button(copy.select, () => {
+      if (selection?.id !== block.id) return;
+      const group = activeChapter().groups.find((entry) => entry.blocks.some((item) => item.id === block.id));
+      preview = { text: selection.text, chapter: [activeChapter().title, group.title].filter(Boolean).join(" › ") };
+      drawInspector();
+      inspector.querySelector(".selection button").focus({ preventScroll: true });
+      if (innerWidth <= 610) inspector.scrollIntoView({ block: "nearest" });
+    }, { class: "selection-trigger", "data-selection-control": "" });
+    // Preserve the DOM selection until the preview can capture it.
+    selectedControl.addEventListener("pointerdown", (event) => event.preventDefault());
+    selectedControl.hidden = true;
+    wrapper.append(selectedControl);
   } else {
     wrapper.dataset.locked = "true";
-    controls.append(node("span", copy.locked, { class: "support" }));
   }
-  if (block.edited) controls.append(node("span", copy.edited, { class: "support" }));
   wrapper.dataset.dirty = String(edits.has(block.id));
   wrapper.dataset.selected = String(selectedId === block.id);
-  wrapper.append(prose, controls);
   return wrapper;
 }
 
@@ -280,8 +258,8 @@ function draw() {
 async function saveChapter() {
   if (save.disabled) return;
   const payload = Array.from(edits, ([blockId, text]) => ({ blockId, text }));
-  const editing = page.querySelector("[contenteditable]");
-  editing?.blur();
+  // Drafts submitted as a single chapter snapshot stay fixed until the save returns.
+  page.inert = true;
   busy = true;
   updateStatus();
   let error;
@@ -298,10 +276,11 @@ async function saveChapter() {
     error = copy.saveFailed;
   } finally {
     busy = false;
+    page.inert = false;
     draw();
     if (error) setStatus(error);
     if (latest) page.querySelector("summary")?.focus();
-    else if (selectedId) locate(selectedId)?.focus({ preventScroll: true });
+    else if (selectedId) focusBlock(selectedId);
   }
 }
 

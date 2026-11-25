@@ -48,9 +48,9 @@ async function scenario(t) {
 const heading = (page) => page.getByRole("heading", { level: 1 });
 async function edit(page, selector, text) {
   const paragraph = page.locator(selector);
-  await paragraph.press("Enter");
+  await paragraph.click();
   await paragraph.fill(text);
-  await paragraph.press("Escape");
+  await heading(page).click();
 }
 async function screenshot(page, name) {
   await page.screenshot({ path: join(artifacts, name + ".png") });
@@ -80,6 +80,33 @@ test("chapters show stable headings, facility source locations and the report ta
   })).json(), await locked.getAttribute("id"));
   assert.deepEqual(forbidden, { code: "BLOCK_NOT_EDITABLE" });
   await screenshot(page, "02-report-table");
+  assert.deepEqual(run.errors, []);
+});
+
+test("one click edits the paragraph and leaving it keeps a chapter draft", async (t) => {
+  const run = await scenario(t);
+  const page = await run.page();
+  const paragraph = page.locator(governance);
+  await paragraph.waitFor();
+  const original = await paragraph.innerText();
+  await paragraph.click();
+  assert.equal(await paragraph.evaluate((element) => element === document.activeElement), true);
+  assert.equal(await page.getByRole("button", { name: /編輯段落|完成編輯/ }).count(), 0);
+  await page.keyboard.insertText("補充");
+  const draft = await paragraph.innerText();
+  assert.equal(draft.replace("補充", ""), original);
+  await screenshot(page, "09-direct-edit");
+
+  await heading(page).click();
+  assert.equal(await paragraph.evaluate((element) => element === document.activeElement), false);
+  assert.equal(await paragraph.innerText(), draft);
+  await page.getByText("有未儲存的修改", { exact: true }).waitFor();
+  await assert.rejects(readFile(run.file, "utf8"), { code: "ENOENT" });
+
+  await page.getByRole("button", { name: "儲存本章" }).click();
+  await page.getByText("已儲存", { exact: true }).waitFor();
+  assert.equal(JSON.parse(await readFile(run.file, "utf8")).changes["supply_chain.gov_policy"], draft);
+  assert.equal(await paragraph.evaluate((element) => element === document.activeElement), false);
   assert.deepEqual(run.errors, []);
 });
 
@@ -176,7 +203,7 @@ test("export review confirms a batch and still shows a blocked item with a chapt
   assert.equal(await panel.getByText(/已確認 ·/).count(), 2);
   assert.match(await panel.innerText(), /正式 Word 匯出暫不可用/);
   await panel.getByRole("button", { name: "定位正文" }).last().click();
-  assert.equal(await page.evaluate(() => document.activeElement.id), "supply_chain.strategy_green_procurement");
+  assert.equal(await page.evaluate(() => document.activeElement.dataset.blockId), "supply_chain.strategy_green_procurement");
   await edit(page, governance, "已修訂供應商準則一段。");
   await page.getByRole("button", { name: "儲存本章" }).click();
   await page.getByText("已儲存", { exact: true }).waitFor();
