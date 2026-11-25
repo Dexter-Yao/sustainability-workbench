@@ -7,6 +7,7 @@ from pydantic import BaseModel, ValidationError
 
 import sustainability_desk.llm.prompts as P
 import sustainability_desk.llm.table_gen as TG
+import sustainability_desk.llm.table_task as table_task
 from sustainability_desk.contract.models import (
     Block,
     AssessmentResult,
@@ -313,7 +314,7 @@ def _patch(monkeypatch, *, propose=None, row=None, table=None, fail_themes=()):
         TG, "build_agent",
         lambda *a, **k: FakeAgent(k["output_type"], propose=propose, row=row, table=table, fail_themes=fail_themes),
     )
-    monkeypatch.setattr(TG, "_template_report", _phys_report)
+    monkeypatch.setattr(table_task, "_template_report", _phys_report)
 
 
 async def test_propose_rows_dedupes_and_bounds(monkeypatch):
@@ -405,7 +406,7 @@ async def test_propose_rows_rejects_non_table_block(monkeypatch):
     rep = Report(knowledgePackageId=SSE_PACKAGE.id, title="t", sections=[Section(key="s", title="S", headingLevel=1, blocks=[
         Block(id="p", type="paragraph", blockType="fixed", source="template", content=[]),
     ])])
-    monkeypatch.setattr(TG, "_template_report", lambda *_: rep)
+    monkeypatch.setattr(table_task, "_template_report", lambda *_: rep)
     with pytest.raises(ValueError):
         await TG.propose_rows("p", rep, observation=_observation())
 
@@ -435,7 +436,7 @@ async def test_generate_table_uses_fixed_row_seeds_without_ai_propose(monkeypatc
     """固定行表直接使用契约声明的 row seeds，不调用 AI 定行。"""
     report = _fixed_seed_report()
     _patch(monkeypatch, row=_row_factory, propose=RowSeedList(rows=[RowSeed(theme="不应使用")]))
-    monkeypatch.setattr(TG, "_template_report", lambda *_: report)
+    monkeypatch.setattr(table_task, "_template_report", lambda *_: report)
 
     rows = await TG.generate_table("t.fixed", report, observation=_observation())
 
@@ -447,7 +448,7 @@ async def test_generate_catalog_table_fills_whole_table_once(monkeypatch):
     """目录表初始生成：固定锚点后整表一次填充，不走 AI 定行。"""
     report = _catalog_report()
     _patch(monkeypatch, table=_catalog_factory, propose=RowSeedList(rows=[RowSeed(theme="不应使用")]))
-    monkeypatch.setattr(TG, "_template_report", lambda *_: report)
+    monkeypatch.setattr(table_task, "_template_report", lambda *_: report)
 
     rows = await TG.generate_table("t.catalog", report, observation=_observation())
 
@@ -687,7 +688,7 @@ async def test_expanded_row_generation_expands_each_seed_into_its_units(monkeypa
         sections=[Section(key="s", title="S", headingLevel=1, blocks=[_expansion_block()])],
     )
     _patch(monkeypatch, row=_row_factory)
-    monkeypatch.setattr(TG, "_template_report", lambda *_: report)
+    monkeypatch.setattr(table_task, "_template_report", lambda *_: report)
 
     rows = await TG.fill_table_rows(
         "t.expand",

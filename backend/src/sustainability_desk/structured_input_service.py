@@ -13,6 +13,11 @@ import sqlite3
 import asyncio
 import hashlib
 
+from sustainability_desk.contract.assessment_inputs import (
+    StructuredInputRequestError as StructuredInputRequestError,
+    score_scale as _score_scale,
+    validated_assessment as _validated_assessment,
+)
 from sustainability_desk.assets.quantitative_parser import parse_quantitative_workbook
 from sustainability_desk.assets.quantitative_template import create_quantitative_template
 from sustainability_desk.assets.report_basics_parser import (
@@ -43,7 +48,6 @@ from sustainability_desk.contract.knowledge_packages import KnowledgePackage, kn
 from sustainability_desk.contract.loader import load_package_contract
 from sustainability_desk.contract.models import (
     MaterialityAssessmentInput,
-    MaterialityScoreInput,
     MaterialityThreshold,
     QuantitativeMetricsMeta,
     Report,
@@ -116,15 +120,6 @@ _REPORT_BASICS_WORKBOOK_PARSER_CONTRACT = (
 _UNIFIED_WORKBOOK_PARSER_CONTRACT = (
     "sustainability_desk.structured_input.unified_workbook.v1"
 )
-
-
-class StructuredInputRequestError(ValueError):
-    """可稳定投影到 HTTP 的结构化输入业务校验错误。"""
-
-    def __init__(self, code: str, message: str) -> None:
-        self.code = code
-        self.message = message
-        super().__init__(message)
 
 
 class StructuredInputService:
@@ -1067,33 +1062,6 @@ def _report_and_context(
     return report, context
 
 
-def _score_scale(report: Report):
-    if report.assessmentScoreScale is None:
-        raise StructuredInputRequestError(
-            "assessment_score_scale_missing",
-            "当前报告合同未声明重要性评分尺度。",
-        )
-    return report.assessmentScoreScale
-
-
-def _reporting_year(report: Report) -> int:
-    field = report.fields.get("reporting_year")
-    value = field.value if field is not None else None
-    try:
-        year = int(value)
-    except (TypeError, ValueError):
-        raise StructuredInputRequestError(
-            "reporting_year_missing",
-            "请先填写报告年份，再提交重要性评分。",
-        ) from None
-    if not 1900 <= year <= 9999:
-        raise StructuredInputRequestError(
-            "reporting_year_invalid",
-            "报告年份不符合当前报告合同。",
-        )
-    return year
-
-
 def _assessment_topics(report: Report) -> list[AssessmentCatalogTopicResponse]:
     dimension_label = load_topic_contract(knowledge_package_of(report)).dimension_label
     return [
@@ -1147,89 +1115,6 @@ def _resolved_assessment(
         threshold=resolved.threshold,
         counts=assessment_counts(resolved),
         topics=topics,
-    )
-
-
-def _validated_assessment(
-    report: Report,
-    *,
-    threshold: MaterialityThreshold,
-    scores: list[AssessmentScoreWrite],
-    require_complete: bool = True,
-) -> MaterialityAssessmentInput:
-    """校验并排序评分输入；require_complete=False 时允许子集草稿，但仍拒绝重复与非适用议题。"""
-
-    topics = applicable_scoring_topics(report)
-    required_ids = [topic.id for topic in topics]
-    required_id_set = set(required_ids)
-    supplied_ids = [score.assessmentTopicId for score in scores]
-    if len(set(supplied_ids)) != len(supplied_ids):
-        raise StructuredInputRequestError(
-            "assessment_topic_duplicate",
-            "重要性评分包含重复议题。",
-        )
-    unexpected = [
-        topic_id for topic_id in supplied_ids if topic_id not in required_id_set
-    ]
-    if require_complete:
-        missing = [
-            topic_id for topic_id in required_ids if topic_id not in supplied_ids
-        ]
-        if missing or unexpected:
-            raise StructuredInputRequestError(
-                "assessment_scope_mismatch",
-                (
-                    f"重要性评分必须完整覆盖当前 {len(required_ids)} 个适用议题；"
-                    f"缺少 {len(missing)} 项，多出 {len(unexpected)} 项。"
-                ),
-            )
-    elif unexpected:
-        raise StructuredInputRequestError(
-            "assessment_scope_mismatch",
-            f"重要性评分包含 {len(unexpected)} 项当前不适用的议题。",
-        )
-    scale = _score_scale(report)
-    from sustainability_desk.contract.materiality_scoring import (
-        validate_materiality_score,
-    )
-
-    try:
-        validate_materiality_score(threshold.financial, scale)
-        validate_materiality_score(threshold.impact, scale)
-    except ValueError as error:
-        raise StructuredInputRequestError(
-            "assessment_score_invalid",
-            str(error),
-        ) from error
-    by_id = {score.assessmentTopicId: score for score in scores}
-    ordered: list[MaterialityScoreInput] = []
-    for topic_id in required_ids:
-        score = by_id.get(topic_id)
-        if score is None:
-            continue
-        try:
-            ordered.append(
-                MaterialityScoreInput(
-                    assessmentTopicId=topic_id,
-                    financialScore=validate_materiality_score(
-                        score.financialScore,
-                        scale,
-                    ),
-                    impactScore=validate_materiality_score(
-                        score.impactScore,
-                        scale,
-                    ),
-                )
-            )
-        except ValueError as error:
-            raise StructuredInputRequestError(
-                "assessment_score_invalid",
-                f"议题 {topic_id}：{error}",
-            ) from error
-    return MaterialityAssessmentInput(
-        reportingYear=_reporting_year(report),
-        threshold=threshold,
-        scores=ordered,
     )
 
 
