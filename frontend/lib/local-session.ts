@@ -1,6 +1,8 @@
-// ABOUTME(en): The standalone browser's same-origin launch and logout requests.
-// ABOUTME(en): A launch grant is read once from the fragment and held only while exchanging it.
+// ABOUTME(en): Opens and revokes a local session with credentials scoped to the launch tab.
+// ABOUTME(en): The cookie is HttpOnly; the paired proof stays in the tab's origin storage.
 const sessionPath = "/api/runtime/local-session";
+const proofHeader = "X-Workbench-Session-Proof";
+const proofKey = "sustainability_desk.session-proof";
 
 /** Read and remove the fragment before any request or navigation. */
 export function takeLocalLaunchCode(): string | null {
@@ -12,9 +14,20 @@ export function takeLocalLaunchCode(): string | null {
   return codes.length === 1 ? codes[0] : "";
 }
 
-/** Exchange a launch code for the browser's HttpOnly session. */
-export function exchangeLocalLaunchCode(code: string): Promise<Response> {
-  return fetch(sessionPath, {
+/** Attach this tab's proof to a same-origin request. */
+export function localSessionHeaders(): Record<string, string> {
+  const proof = window.sessionStorage.getItem(proofKey);
+  return proof ? { [proofHeader]: proof } : {};
+}
+
+/** Drop a stale or revoked proof from the current tab. */
+export function clearLocalSessionProof(): void {
+  window.sessionStorage.removeItem(proofKey);
+}
+
+/** Exchange a launch code and retain the proof paired with the HttpOnly cookie. */
+export async function exchangeLocalLaunchCode(code: string): Promise<Response> {
+  const response = await fetch(sessionPath, {
     method: "POST",
     credentials: "same-origin",
     redirect: "error",
@@ -22,14 +35,26 @@ export function exchangeLocalLaunchCode(code: string): Promise<Response> {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ code }),
   });
+  if (response.status === 204) {
+    const proof = response.headers.get(proofHeader);
+    if (!proof) {
+      clearLocalSessionProof();
+      throw new Error("Local session proof is missing");
+    }
+    window.sessionStorage.setItem(proofKey, proof);
+  }
+  return response;
 }
 
-/** Revoke the current browser session and clear its cookie. */
-export function endLocalSession(): Promise<Response> {
-  return fetch(sessionPath, {
+/** Revoke the current session and discard the proof for this tab. */
+export async function endLocalSession(): Promise<Response> {
+  const response = await fetch(sessionPath, {
     method: "DELETE",
     credentials: "same-origin",
     redirect: "error",
     cache: "no-store",
+    headers: localSessionHeaders(),
   });
+  if (response.status === 204 || response.status === 401) clearLocalSessionProof();
+  return response;
 }

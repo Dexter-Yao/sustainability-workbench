@@ -29,7 +29,7 @@
 
 现行工作台在各阶段保留可运行。下列公开接口改动先以隔离应用验证，合并前共同审阅。
 
-- 启动器发出短有效期、只用一次的本机授权码。浏览器从 URL 片段读取后清除，经同源 `POST /api/runtime/local-session` 换取当前进程的 HttpOnly 会话 cookie。退出调用同路径的 DELETE，进程重启使旧会话失效。只允许进程配置的回环 Host，所有浏览器写操作校验确切 Origin。未授权业务请求返回 401。[OWASP 同源校验](https://cheatsheetseries.owasp.org/cheatsheets/Cross-Site_Request_Forgery_Prevention_Cheat_Sheet.html#using-standard-headers-to-verify-origin)
+- 启动器发出短有效期、只用一次的本机授权码。浏览器从 URL 片段读取后清除，经同源 `POST /api/runtime/local-session` 取得当前进程的 HttpOnly Cookie 和独立随机的会话证明。受保护的读写与同路径 DELETE 退出须同时校验 Cookie 和 `X-Workbench-Session-Proof`。浏览器候选以当前来源的 `sessionStorage` 保存证明，刷新可继续，新建独立标签页需授权。进程重启使旧凭证失效。只允许进程配置的回环 Host，所有浏览器写操作校验确切 Origin。未授权业务请求返回 401。[Cookie 端口边界](https://www.rfc-editor.org/rfc/rfc6265.html#section-8.5) · [OWASP 同源校验](https://cheatsheetseries.owasp.org/cheatsheets/Cross-Site_Request_Forgery_Prevention_Cheat_Sheet.html#using-standard-headers-to-verify-origin)
 - `GET /api/account` 保留现有账户投影。现有 `GET /api/runtime/client-config` 的候选接法保留环境和报告合同版本，移除 Supabase 连接字段。业务 API、生成输入和导出合同沿用现有口径。客户端、脚本和入口随主线切换同时调整。
 
 ## 阶段交付与验收
@@ -48,7 +48,7 @@
 
 整份报告生成可在 SQLite 保存冻结输入，并在同一个事务中校验账户权益、资料快照标识、租约和已有报告序号。成功提交正文、不可变修订、交付引用和审计事件。导出闸仍有阻断时保存正文和修订，交付物留空。读回可核对报告归属、修订和普通交付物，内部审计件仍走单独的受限入口。当前用合成状态及交付元数据验证。[报告提交与读回](../backend/src/sustainability_desk/persistence/sqlite_report_generations.py)
 
-正式前端、API 和 worker 仍走现有启动流程。下一阶段接入正式资料快照就绪条件、请求幂等、生成 worker、实际 Word 文件的存储及下载。本机会话在正式接入前还需校验浏览器来源独立的凭证，避免同一主机上的其他端口仅凭 Cookie 读取报告。[Cookie 端口边界](https://www.rfc-editor.org/rfc/rfc6265.html#section-8.5)
+正式前端、API 和 worker 仍走现有启动流程。下一阶段接入正式资料快照就绪条件、请求幂等、生成 worker、实际 Word 文件的存储及下载。接入本机会话时，正式前端的报告读写、下载及退出都需携带会话证明，并以持久化账户恢复工作区。
 
 ### SQLite 后台队列切片
 

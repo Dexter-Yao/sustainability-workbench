@@ -1,7 +1,13 @@
 // ABOUTME(en): Isolated browser surface for exercising the real same-origin session exchange.
 import { en } from "../../../lib/i18n/en";
 import { zhHans } from "../../../lib/i18n/zh-Hans";
-import { endLocalSession, exchangeLocalLaunchCode, takeLocalLaunchCode } from "../../../lib/local-session";
+import {
+  clearLocalSessionProof,
+  endLocalSession,
+  exchangeLocalLaunchCode,
+  localSessionHeaders,
+  takeLocalLaunchCode,
+} from "../../../lib/local-session";
 import { PRODUCT_NAME } from "../../../lib/product-name";
 
 const chinese = navigator.language.toLowerCase().startsWith("zh");
@@ -32,8 +38,13 @@ async function openWorkbench() {
     if (result.status !== 204) return showError(copy.unavailable);
   }
 
-  const result = await fetch("/api/account", { cache: "no-store", redirect: "error" });
+  const result = await fetch("/api/account", {
+    cache: "no-store",
+    redirect: "error",
+    headers: localSessionHeaders(),
+  });
   if (result.status === 401) {
+    clearLocalSessionProof();
     status.textContent = copy.launchRequired;
     return;
   }

@@ -17,6 +17,7 @@ const frontend = fileURLToPath(new URL("../", import.meta.url));
 const backend = fileURLToPath(new URL("../../backend/", import.meta.url));
 const sessionPath = "/api/runtime/local-session";
 const accountPath = "/api/account";
+const proofHeader = "X-Workbench-Session-Proof";
 const accountId = randomUUID();
 const evidence = process.argv[2] ? resolve(process.argv[2]) : null;
 const engine = process.argv[3] ?? "chromium";
@@ -71,8 +72,13 @@ async function openPage(page, url) {
   await page.goto(url.href).catch(() => { throw new Error("Could not load the localhost launch page."); });
 }
 
-async function checkAccount(context, origin) {
-  const response = await context.request.get(origin + accountPath);
+async function checkAccount(page, origin, loadPage) {
+  const sent = page.waitForRequest((request) => request.url() === origin + accountPath);
+  await loadPage();
+  await expect(page.getByRole("heading")).toHaveText("工作台已打开");
+  const proof = await (await sent).headerValue(proofHeader);
+  assert.ok(proof, "The browser did not attach the tab's proof");
+  const response = await page.request.get(origin + accountPath, { headers: { [proofHeader]: proof } });
   assert.equal(response.status(), 200);
   const snapshot = await response.json();
   assert.equal(snapshot.account.id, accountId);
@@ -133,43 +139,54 @@ try {
   });
   assert.equal(exchange.status, 403);
 
-  const post = page.waitForRequest((request) => request.method() === "POST" && request.url() === origin + sessionPath);
-  await openPage(page, server.launch);
-  await expect(page.getByRole("heading")).toHaveText("工作台已打开");
-  assert.equal(await (await post).headerValue("origin"), origin);
+  const launched = page.waitForResponse((response) => response.url() === origin + sessionPath && response.request().method() === "POST");
+  await checkAccount(page, origin, () => openPage(page, server.launch));
+  const exchangeResponse = await launched;
+  const proof = await exchangeResponse.headerValue(proofHeader);
+  assert.equal(await exchangeResponse.request().headerValue("origin"), origin);
+  assert.ok(proof?.length === 43, "Launch response did not contain a valid proof");
   assert.equal(new URL(page.url()).hash, "");
   const [session] = await context.cookies(origin + accountPath);
   assert.equal(session?.httpOnly, true);
   assert.equal(session?.secure, false);
   assert.equal(session?.sameSite, "Strict");
   assert.equal(session?.path, "/api");
-  await checkAccount(context, origin);
+  assert.equal((await context.request.get(origin + accountPath)).status(), 401);
+  assert.equal((await api(accountPath, { headers: { [proofHeader]: proof } })).status, 401);
   await screenshot(page, "local-session-open.png");
+
+  const separateTab = await context.newPage();
+  await openPage(separateTab, launchPage);
+  await expect(separateTab.getByRole("status")).toHaveText("请从本机启动器打开工作台。");
+  await separateTab.close();
 
   await openPage(page, server.launch);
   await expect(page.getByRole("alert")).toBeVisible();
-  await checkAccount(context, origin);
-  await page.reload();
-  await expect(page.getByRole("heading")).toHaveText("工作台已打开");
+  await checkAccount(page, origin, () => page.reload());
 
   await server.stop();
   server = await startServer(assets, port);
   assert.equal(server.launch.origin, origin);
-  assert.equal((await context.request.get(origin + accountPath)).status(), 401);
+  assert.equal((await api(accountPath, {
+    headers: { Cookie: `${session.name}=${session.value}`, [proofHeader]: proof },
+  })).status, 401);
   await openPage(page, launchPage);
   await expect(page.getByRole("status")).toHaveText("请从本机启动器打开工作台。");
-  await openPage(page, server.launch);
-  await expect(page.getByRole("heading")).toHaveText("工作台已打开");
-  await checkAccount(context, origin);
+  const reopened = page.waitForResponse((response) => response.url() === origin + sessionPath && response.request().method() === "POST");
+  await checkAccount(page, origin, () => openPage(page, server.launch));
+  const activeProof = await (await reopened).headerValue(proofHeader);
+  assert.ok(activeProof && activeProof !== proof, "Restart did not rotate the proof");
 
   const [active] = await context.cookies(origin + accountPath);
   await page.getByRole("button", { name: "退出工作台" }).click();
   await expect(page.getByRole("heading")).toHaveText("已退出工作台");
   assert.equal((await context.cookies(origin + accountPath)).length, 0);
-  assert.equal((await api(accountPath, { headers: { Cookie: `${active.name}=${active.value}` } })).status, 401);
+  assert.equal((await api(accountPath, {
+    headers: { Cookie: `${active.name}=${active.value}`, [proofHeader]: activeProof },
+  })).status, 401);
   await screenshot(page, "local-session-signed-out.png");
 
-  console.log(`Passed localhost ${engine} acceptance: missing, invalid, foreign Origin, exchange, replay, refresh, process restart, same account and logout.`);
+  console.log(`Passed localhost ${engine} acceptance: rejected incomplete credentials, tab isolation, exchange, replay, refresh, restart and logout.`);
 } finally {
   try {
     await browser?.close();

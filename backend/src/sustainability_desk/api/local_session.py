@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from typing import Annotated, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, FastAPI, Request
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
 from pydantic import BaseModel, ConfigDict
 from starlette.datastructures import Headers, MutableHeaders
 from starlette.responses import JSONResponse, Response
@@ -23,6 +23,7 @@ from sustainability_desk.contract.report_profiles import (
 
 LOOPBACK_HOST = "127.0.0.1"
 LOCAL_SESSION_PATH = "/api/runtime/local-session"
+SESSION_PROOF_HEADER = "X-Workbench-Session-Proof"
 _SESSION_COOKIE_PATH = "/api"
 
 
@@ -103,17 +104,26 @@ def _rejected_request(status: int, code: str, message: str) -> JSONResponse:
     )
 
 
+def _browser_credentials(request: Request, address: LoopbackAddress) -> tuple[str | None, str | None]:
+    proofs = request.headers.getlist(SESSION_PROOF_HEADER)
+    return request.cookies.get(address.cookie_name), proofs[0] if len(proofs) == 1 else None
+
+
+def _session_required() -> HTTPException:
+    return api_error(
+        status_code=401,
+        code="local_session_required",
+        message="请从本机启动器重新打开工作台。",
+    )
+
+
 def require_local_account(request: Request) -> UUID:
-    """Resolve the cookie to an account id; the account service owns access and capabilities."""
+    """Resolve the browser credential pair to an account id."""
     sessions: LocalSessions = request.app.state.local_sessions
     address: LoopbackAddress = request.app.state.loopback_address
-    account_id = sessions.account_id_for(request.cookies.get(address.cookie_name))
+    account_id = sessions.account_id_for(*_browser_credentials(request, address))
     if account_id is None:
-        raise api_error(
-            status_code=401,
-            code="local_session_required",
-            message="请从本机启动器重新打开工作台。",
-        )
+        raise _session_required()
     return account_id
 
 
@@ -140,21 +150,21 @@ local_runtime_router = APIRouter(tags=["local runtime"])
 
 @local_runtime_router.post(LOCAL_SESSION_PATH, status_code=204)
 def exchange_launch_code(request: Request, launch: _LaunchRequest | None = None) -> Response:
-    """Exchange an unexpired launcher code for a session cookie."""
+    """Exchange an unexpired launcher code for a session cookie and proof header."""
     sessions: LocalSessions = request.app.state.local_sessions
     address: LoopbackAddress = request.app.state.loopback_address
-    token = sessions.exchange(launch.code if launch is not None else None)
-    if token is None:
+    credentials = sessions.exchange(launch.code if launch is not None else None)
+    if credentials is None:
         raise api_error(
             status_code=401,
             code="local_launch_invalid",
             message="启动授权无效或已过期。请从本机启动器重新打开工作台。",
         )
-    response = Response(status_code=204)
+    response = Response(status_code=204, headers={SESSION_PROOF_HEADER: credentials.proof})
     # The listener is HTTP loopback. Some Safari versions require HTTPS for Secure cookies.
     response.set_cookie(
         address.cookie_name,
-        token,
+        credentials.token,
         path=_SESSION_COOKIE_PATH,
         httponly=True,
         samesite="strict",
@@ -164,10 +174,11 @@ def exchange_launch_code(request: Request, launch: _LaunchRequest | None = None)
 
 @local_runtime_router.delete(LOCAL_SESSION_PATH, status_code=204)
 def end_local_session(request: Request) -> Response:
-    """Revoke the server-side session and expire the browser cookie."""
+    """Revoke the current credential pair and expire its cookie."""
     sessions: LocalSessions = request.app.state.local_sessions
     address: LoopbackAddress = request.app.state.loopback_address
-    sessions.revoke(request.cookies.get(address.cookie_name))
+    if not sessions.revoke(*_browser_credentials(request, address)):
+        raise _session_required()
     response = Response(status_code=204)
     response.delete_cookie(
         address.cookie_name,
