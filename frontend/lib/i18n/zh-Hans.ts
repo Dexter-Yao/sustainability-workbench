@@ -35,6 +35,16 @@ export const zhHans = {
     networkError: "无法连接认证服务，请检查网络或代理设置后重试",
     serviceError: "认证服务暂时不可用，请稍后重试",
   },
+  localSession: {
+    heading: "打开工作台",
+    opening: "正在打开本机工作台…",
+    ready: "工作台已打开",
+    closed: "已退出工作台",
+    launchRequired: "请从本机启动器打开工作台。",
+    launchInvalid: "启动授权无效或已过期。请从启动器重新打开。",
+    unavailable: "暂时无法连接本机工作台。",
+    signOut: "退出工作台",
+  },
   /** 分步流步骤名。key 与 lib/intake-steps 的 IntakeStepKey 一一对应。 */
   intakeSteps: {
     reportBasics: { label: "企业及报告基本信息", short: "基本信息" },

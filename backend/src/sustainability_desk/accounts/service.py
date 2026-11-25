@@ -64,15 +64,18 @@ class AccountContext:
 
     @property
     def active(self) -> bool:
+        return self.can_edit_existing and not self.expired
+
+    @property
+    def can_edit_existing(self) -> bool:
+        """Allow access to existing reports once an active account's grant has started."""
         return (
             self.status == "active"
             and self.starts_at <= datetime.now(timezone.utc)
-            and not self.expired
         )
 
     def capabilities(self) -> dict[str, object]:
         active = self.active
-        grant_started = self.starts_at <= datetime.now(timezone.utc)
         # Account-level capabilities have no report yet: they describe the package a new report
         # would be created on by default.
         scope = execution_scope_for_profile(
@@ -94,7 +97,7 @@ class AccountContext:
             "can_regenerate_sections": active,
             "can_export_word": active and scope.can_export_word,
             "material_agent_enabled": active and scope.material_agent_enabled,
-            "can_edit_existing": self.status == "active" and grant_started,
+            "can_edit_existing": self.can_edit_existing,
             "collects_materiality_assessment": scope.collects_materiality_assessment,
             "allowed_quantitative_metric_keys": sorted(
                 scope.allowed_quantitative_metric_keys()

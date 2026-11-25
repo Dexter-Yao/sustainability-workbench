@@ -1,0 +1,21 @@
+/* ABOUTME(en): Minimal access frame for the isolated localhost browser fixture. */
+body {
+  margin: 0;
+  min-height: 100dvh;
+  padding: 24px;
+  box-sizing: border-box;
+  display: grid;
+  place-items: center;
+  background: #fff;
+  color: #19211d;
+  font: 14px/1.7 system-ui, sans-serif;
+}
+main { width: min(100%, 400px); }
+.brand { font-size: 22px; font-weight: 600; text-align: center; margin: 0 0 32px; }
+h1 { font-size: 20px; font-weight: 550; margin: 0; }
+#status { color: #3c443e; }
+#error { padding: 11px 14px; border-left: 3px solid #bc3b2e; background: #fdf6f5; }
+#error::before { content: ""; display: inline-block; width: 9px; height: 9px; margin-inline-end: 8px; background: #bc3b2e; clip-path: polygon(50% 0, 100% 100%, 0 100%); }
+button { font: inherit; min-height: 40px; width: 100%; margin-top: 14px; border: 0; border-radius: 6px; background: #2c6e49; color: white; cursor: pointer; }
+button:disabled { opacity: 0.5; cursor: default; }
+button:focus-visible { outline: 2px solid #19211d; outline-offset: 3px; }
