@@ -13,7 +13,6 @@ import tempfile
 from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile
 
-from pypdf import PdfReader
 from xml.etree import ElementTree as ET
 
 from sustainability_desk.observability.registry import Stage, register_stage
@@ -165,6 +164,9 @@ def _rendered_toc_page_numbers(
     pdf_path: Path, entries: list[tuple[str, str]], *, body_page_one: re.Pattern[str]
 ) -> dict[str, int]:
     """从真实版式 PDF 的正文页提取每个目录标题所在页，而不是由渲染器猜测页码。"""
+
+    # Only the optional layout engine produces a PDF for this step.
+    from pypdf import PdfReader
 
     pages = [page.extract_text() or "" for page in PdfReader(str(pdf_path)).pages]
     body_start = next(
