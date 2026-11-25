@@ -30,6 +30,16 @@ export const en: Dictionary = {
     networkError: "Cannot reach the authentication service. Check your network or proxy, then retry.",
     serviceError: "The authentication service is temporarily unavailable. Try again shortly.",
   },
+  localSession: {
+    heading: "Open the workbench",
+    opening: "Opening the local workbench…",
+    ready: "Workbench open",
+    closed: "Signed out of the workbench",
+    launchRequired: "Open the workbench from the local launcher.",
+    launchInvalid: "The launch authorization is invalid or has expired. Reopen the workbench from the local launcher.",
+    unavailable: "The local workbench is temporarily unavailable.",
+    signOut: "Sign out of the workbench",
+  },
   intakeSteps: {
     reportBasics: { label: "Company and report basics", short: "Basics" },
     materialityScoring: { label: "Topic materiality scoring", short: "Materiality" },
