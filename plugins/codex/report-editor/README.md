@@ -26,7 +26,7 @@ uv run python plugins/codex/host-probe/inspect.py tmp/codex-report-editor
 
 ## 2026-11-25 验收
 
-- 后台 Chromium 共 5 项通过，覆盖目录和来源、锁定段落及样表、iframe 全屏及明确授权后的选区回传、嵌入态保存、并发拒写与草稿恢复、批量确认与按块重开、窄窗口。保存拒绝和重新提交以文件内容读回确认。Word 阻断和确认状态是测试替身。
+- 合并后的后台 Chromium 共 8 项通过，覆盖目录和来源、锁定段落及样表、单击编辑、iframe 默认全屏与显式选区回传、嵌入态保存、并发拒写与草稿恢复、批量确认、窄窗口和三语界面。保存拒绝和重新提交以文件内容读回确认。Word 阻断和确认状态使用测试替身。
 - 共用基线的合成语料、存储合同与文档路径检查共 49 项通过。语料测试走生产装配并渲染草稿 Word。
 - 本机 ChatGPT 桌面版 `26.1117.41037`（构建 `29803`），随包 Codex CLI `0.171.0-alpha.13`。该 CLI 生成的 App Server schema 包含 `mcpServer/resource/read`、`mcpServer/tool/call` 和 `mcpAppUi`，后者有资源 URI 和展示模式。桌面包静态探针在 `390843.ade21fa549.js` 找到全屏和上下文协议，在 `141674.9b708b2989.js` 找到选区处理路径及可用会话输入框约束，在 `911644.eaf037cac0.js` 找到资源和工具调用路径。工具返回 UI 元数据的说明见 [Codex App Server](https://learn.chatgpt.com/docs/app-server)。界面和上下文调用见 [MCP Apps UI 指南](https://developers.openai.com/plugins/build/chatgpt-ui) 和 [插件扩展](https://developers.openai.com/plugins/build/extensions)。
 - 当前证据到桌面包实现和浏览器模拟运行为止。真实 Codex 会话仍需在获准安装后验证仓库级插件发现、全屏挂载、`hostCapabilities.updateModelContext`、用户批准后的上下文以及同一报告写入端点。本阶段只在本机使用合成文件与测试替身执行。
