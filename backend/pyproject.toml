@@ -40,6 +40,15 @@ ocr = [
 ]
 
 [dependency-groups]
+# Resolve this subset against the same lock as the standalone application.
+codex-plugin = [
+    "matplotlib",
+    "pydantic",
+    "pypdf",
+    "pillow",
+    "python-docx",
+    "pyyaml",
+]
 dev = [
     "pytest>=9.1.0",
     "pytest-asyncio>=1.3.0",

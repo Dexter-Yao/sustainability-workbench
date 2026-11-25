@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import logging
 from functools import lru_cache
+from typing import TYPE_CHECKING
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, field_validator
@@ -29,13 +30,6 @@ from sustainability_desk.llm.generation_guardrails import (
     check_display_title_variants,
     check_paragraph_variants,
 )
-from sustainability_desk.llm.client import build_agent
-from sustainability_desk.llm.concurrency import run_agent
-from sustainability_desk.llm.ai_observability import (
-    GuardrailIssueTrace,
-    ObservationRun,
-    record_guardrail_evaluation,
-)
 from sustainability_desk.llm.model_registry import DEFAULT_MODEL_ID
 from sustainability_desk.llm.provider_output import parse_stringified_json
 from sustainability_desk.llm.prompts import (
@@ -47,6 +41,9 @@ from sustainability_desk.llm.prompts import (
 )
 from sustainability_desk.material.intake.file_agent_contract import FileMaterial
 from sustainability_desk.material.mapping.decisions import BlockMaterialDecision
+
+if TYPE_CHECKING:
+    from sustainability_desk.llm.ai_observability import ObservationRun
 
 logger = logging.getLogger(__name__)
 
@@ -227,6 +224,12 @@ async def generate_variants_from_model_context(
     max_attempts: int = MAX_GENERATION_ATTEMPTS,
 ) -> list[GeneratedParagraphVariant]:
     """用已解析的唯一 ModelContext 完成结构化生成、Guardrail 与重试。"""
+    from sustainability_desk.llm.ai_observability import (
+        GuardrailIssueTrace,
+        record_guardrail_evaluation,
+    )
+    from sustainability_desk.llm.client import build_agent
+    from sustainability_desk.llm.concurrency import run_agent
 
     if not 1 <= max_attempts <= MAX_GENERATION_ATTEMPTS:
         raise ValueError(

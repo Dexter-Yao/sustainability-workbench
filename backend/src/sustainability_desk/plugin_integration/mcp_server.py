@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import argparse
 from base64 import b64encode
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 import json
 from pathlib import Path
 from secrets import compare_digest, token_urlsafe
 import sys
-from typing import Callable
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -380,12 +380,12 @@ def handle_line(server: WorkbenchServer, line: bytes) -> dict | None:
         return {**response, "id": request_id, "error": {"code": -32603, "message": "Workbench action failed"}}
 
 
-def main() -> None:
+def main(argv: Sequence[str] | None = None) -> None:
     """Run stdio MCP for the operator-selected project."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--project", type=Path, required=True)
     parser.add_argument("--assets", type=Path, required=True)
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if not args.project.is_absolute() or not args.project.is_dir():
         parser.error("--project requires an existing absolute path")
     server = WorkbenchServer(args.project, args.assets)

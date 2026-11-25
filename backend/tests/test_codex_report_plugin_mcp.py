@@ -1,4 +1,4 @@
-# ABOUTME(en): Exercises the packaged stdio entry point and panel-only report receipts.
+# ABOUTME(en): Exercises the stdio server entry point and panel-only report receipts.
 from __future__ import annotations
 
 import json
@@ -31,12 +31,12 @@ def test_mcp_panel_private_state_and_guarded_actions(tmp_path: Path) -> None:
     )
     env = dict(
         os.environ,
-        SUSTAINABILITY_WORKBENCH_REPO=str(ROOT),
-        SUSTAINABILITY_WORKBENCH_PYTHON=sys.executable,
-        SUSTAINABILITY_WORKBENCH_PROJECT=str(project),
+        PYTHONPATH=str(ROOT / "backend/src"),
     )
     with Popen(
-        ["/bin/sh", "./run-mcp.sh"], cwd=PLUGIN, env=env,
+        [sys.executable, "-m", "sustainability_desk.plugin_integration.mcp_server",
+         "--assets", str(PLUGIN), "--project", str(project)],
+        cwd=project, env=env,
         stdin=PIPE, stdout=PIPE, stderr=PIPE, text=True, encoding="utf-8",
     ) as process:
         serial = 0

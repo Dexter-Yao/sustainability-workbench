@@ -4,24 +4,32 @@ Codex 插件把已选定的本机报告目录、正文编辑器、章节生成�
 
 ## 从本机工作区打开报告
 
-在仓库根目录安装锁定的依赖，并选择一个存放资料的目录。初始化命令只接受显式选择的相对文件路径。可定位的资料目前支持 DOCX 正文段落和 UTF-8 文本行。
+使用与本机架构相同的 marketplace 运行包和 CPython 3.12。插件从安装目录读取锁定的 Python 依赖、报告代码和知识包。用户的报告与原始资料另选一个目录。
+
+从源码构建时，在仓库根目录用项目锁生成安装包。发布者可以把生成的 marketplace 目录交给试用者。
 
 ```sh
-export SUSTAINABILITY_WORKBENCH_REPO="$PWD"
+export SUSTAINABILITY_WORKBENCH_PYTHON="$(uv python find --no-python-downloads 3.12)"
+export SW_CODEX_MARKETPLACE="/absolute/path/to/new-marketplace"
+"$SUSTAINABILITY_WORKBENCH_PYTHON" plugins/codex/build_marketplace.py "$SW_CODEX_MARKETPLACE"
+```
+
+拿到运行包后，把 `SW_CODEX_MARKETPLACE` 设为解压后的目录。有 CPython 3.12 的机器也可把 `SUSTAINABILITY_WORKBENCH_PYTHON` 设为对应可执行文件的绝对路径。初始化只接受相对于报告目录的已选文件。目前支持定位 DOCX 正文段落和 UTF-8 文本行。
+
+```sh
 export SUSTAINABILITY_WORKBENCH_PROJECT="/absolute/path/to/report-project"
-uv sync --project backend --locked
-uv run --project backend --locked python -m sustainability_desk.plugin_integration init \
+/bin/sh "$SW_CODEX_MARKETPLACE/report-editor/run-mcp.sh" init \
   "$SUSTAINABILITY_WORKBENCH_PROJECT" --source "board-notes.docx"
-codex plugin marketplace add "$SUSTAINABILITY_WORKBENCH_REPO/plugins/codex"
+codex plugin marketplace add "$SW_CODEX_MARKETPLACE"
 codex plugin add sustainability-workbench@sustainability-local
 ```
 
 初始化会建立空报告。若已有准备好的 V4 报告输入，可在初始化时用 `--state` 和 `--report-id` 同时传入可信的状态文件和对应的报告标识。合成验收请改用下节的完整配方。首轮原型的本机草稿需要重建。
 
-插件读 MCP 进程继承的两个路径变量。同一个实例绑定一个已选定项目。退出当前桌面实例后，使用下列命令启动，传入这次要处理的项目。开发验证所用的桌面包内置 Codex CLI 版本为 `0.171.0-alpha.13`。该版本需要在测试使用的 Codex 配置中启用 `features.enable_mcp_apps`。若已有 `[features]`，将 `enable_mcp_apps = true` 加入现有节。
+每个 MCP 实例绑定一个明确选择的报告目录。桌面应用启动时传入项目路径和 Python 解释器。开发验证所用的桌面包内置 Codex CLI 版本为 `0.171.0-alpha.13`。该版本需要在测试配置的 `[features]` 节启用 `enable_mcp_apps = true`。
 
 ```sh
-open -n --env "SUSTAINABILITY_WORKBENCH_REPO=$SUSTAINABILITY_WORKBENCH_REPO" \
+open -n --env "SUSTAINABILITY_WORKBENCH_PYTHON=$SUSTAINABILITY_WORKBENCH_PYTHON" \
   --env "SUSTAINABILITY_WORKBENCH_PROJECT=$SUSTAINABILITY_WORKBENCH_PROJECT" \
   -a /Applications/ChatGPT.app
 ```
@@ -45,7 +53,7 @@ PY
 打开报告后起草董事会声明的三个段落，手动改一段并保存。确认前尝试正式导出，应显示阻断。集中核对两项文件证据后确认，再导出并打开 Word。核对人工修改、表格与目录。原资料内容变更后，刷新资料可重新审阅受影响的确认。原件移走或更换路径时，使用 `select-sources` 重新指定完整的资料清单，再在面板重开报告。新文件要重新定位证据。
 
 ```sh
-uv run --project backend --locked python -m sustainability_desk.plugin_integration select-sources \
+/bin/sh "$SW_CODEX_MARKETPLACE/report-editor/run-mcp.sh" select-sources \
   "$SUSTAINABILITY_WORKBENCH_PROJECT" --source "retained-notes.docx" --source "replacement.docx"
 ```
 
@@ -56,4 +64,6 @@ REPORT_EDITOR_PLAYWRIGHT="$PWD/frontend/node_modules/playwright" \
   node --test plugins/codex/report-editor/browser.test.mjs
 ```
 
-已在桌面随包的 App Server 中安装本地插件并读取面板资源。实际 Codex 会话生成并保存董事会声明的一段。其余两段使用合成回放，随后从同一报告版本完成重开、人工修改、批量证据确认和正式 Word 导出回读。Chromium 内的面板也通过真实 MCP 路径验证了编辑、确认和导出。桌面安全限制拦截了对 Codex 窗口的自动操作，真实窗口里的全屏挂载、选区回传和另存对话框仍需桌面验收。界面协议见 [插件界面指南](https://developers.openai.com/plugins/concepts/ui-guidelines#fullscreen) 和 [Codex App Server](https://learn.chatgpt.com/docs/app-server)。
+在 macOS arm64 的干净 Codex 配置中，随桌面安装的 App Server 已从 marketplace 安装缓存加载运行包和面板资源。空报告通过打开与导出阻断检查。预填的晉澧合成报告用三段生成回放验证了人工修改、批量证据确认、旧版本阻断与正式 Word 回读，保留表格、图表和目录页码域。
+
+此前的实际 Codex 会话生成并保存过一段董事会声明。真实桌面窗口的全屏挂载、选区回传和另存对话框仍需人工验收。界面协议见 [插件界面指南](https://developers.openai.com/plugins/concepts/ui-guidelines#fullscreen) 和 [Codex App Server](https://learn.chatgpt.com/docs/app-server)。

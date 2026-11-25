@@ -1,14 +1,11 @@
-# ABOUTME(en): Runs the installed panel against the operator's local report runtime and project.
+# ABOUTME(en): Starts the packaged Python runtime from the installed plugin directory.
 set -eu
 
-: "${SUSTAINABILITY_WORKBENCH_REPO:?Set the path to the Sustainability Workbench checkout}"
-: "${SUSTAINABILITY_WORKBENCH_PROJECT:?Set the path to your selected report project}"
-runtime="${SUSTAINABILITY_WORKBENCH_PYTHON:-$SUSTAINABILITY_WORKBENCH_REPO/backend/.venv/bin/python}"
-test -x "$runtime" && test -d "$SUSTAINABILITY_WORKBENCH_REPO/backend/src/sustainability_desk" || {
-  printf '%s\n' 'Set up the local Python runtime as described in the plugin README.' >&2
+plugin="$(CDPATH= cd "$(dirname "$0")" && pwd -P)"
+python="${SUSTAINABILITY_WORKBENCH_PYTHON:-$(command -v python3.12 || true)}"
+if [ -z "$python" ]; then
+  printf '%s\n' 'Set SUSTAINABILITY_WORKBENCH_PYTHON to an installed CPython 3.12 executable.' >&2
   exit 1
-}
+fi
 
-export PYTHONPATH="$SUSTAINABILITY_WORKBENCH_REPO/backend/src"
-exec "$runtime" -m sustainability_desk.plugin_integration.mcp_server \
-  --assets "$PWD" --project "$SUSTAINABILITY_WORKBENCH_PROJECT"
+exec "$python" -I -S -B "$plugin/bootstrap.py" "$@"

@@ -78,7 +78,7 @@ async def test_single_block_generation_rejects_hidden_block_before_llm(
     def _unexpected_agent(*_args, **_kwargs):
         raise AssertionError("hidden block reached LLM")
 
-    monkeypatch.setattr("sustainability_desk.llm.generate.build_agent", _unexpected_agent)
+    monkeypatch.setattr("sustainability_desk.llm.client.build_agent", _unexpected_agent)
     with pytest.raises(ValueError, match="当前不可见"):
         await generate_variants(
             "climate.iro_training", report, n=1, observation=observation
@@ -130,7 +130,7 @@ async def test_context_only_intake_backed_paragraph_still_uses_model_generation(
             "相关议题可围绕治理架构、风险识别和持续改进等方面形成管理思路。",
         ]
     ])
-    monkeypatch.setattr("sustainability_desk.llm.generate.build_agent", lambda *_args, **_kwargs: agent)
+    monkeypatch.setattr("sustainability_desk.llm.client.build_agent", lambda *_args, **_kwargs: agent)
     variants = await generate_variants(
         "topic.gov",
         report,
@@ -179,7 +179,7 @@ async def test_each_guardrail_retry_is_observed_as_a_model_invocation(monkeypatc
     ])
 
     monkeypatch.setattr("sustainability_desk.llm.generate._template", lambda *_: report)
-    monkeypatch.setattr("sustainability_desk.llm.generate.build_agent", lambda *_args, **_kwargs: agent)
+    monkeypatch.setattr("sustainability_desk.llm.client.build_agent", lambda *_args, **_kwargs: agent)
     out = await generate_variants(
         "p.must",
         report,
@@ -240,7 +240,7 @@ async def test_exhausted_guardrail_retries_preserve_every_rejected_output(
     )
     monkeypatch.setattr("sustainability_desk.llm.generate._template", lambda *_: report)
     monkeypatch.setattr(
-        "sustainability_desk.llm.generate.build_agent", lambda *_args, **_kwargs: agent
+        "sustainability_desk.llm.client.build_agent", lambda *_args, **_kwargs: agent
     )
 
     with pytest.raises(GuardrailViolation):
