@@ -64,7 +64,7 @@ def saved_workspace(
             originals / item.relativePath,
         )
     workspace = ReportWorkspace(tmp_path)
-    result = workspace.create(
+    result = workspace.initialize_report(
         state,
         package=package,
         selected_paths=[f"資料/{item.relativePath}" for item in manifest.files],
@@ -152,7 +152,7 @@ def test_existing_or_unsupported_snapshot_is_never_replaced(
     snapshot = tmp_path / _REPORT_FILE
     before = snapshot.read_bytes()
     with pytest.raises(FileExistsError):
-        workspace.create(state, package=package)
+        workspace.initialize_report(state, package=package)
     assert snapshot.read_bytes() == before
 
     unsupported = json.loads(before)
@@ -305,7 +305,7 @@ def test_locked_fixed_unknown_and_other_chapter_edits_are_rejected_atomically(
         }
     )
     workspace = ReportWorkspace(tmp_path)
-    saved = workspace.create(state, package=package)
+    saved = workspace.initialize_report(state, package=package)
     snapshot = tmp_path / _REPORT_FILE
     before = snapshot.read_bytes()
     fixed = SectionCommit(
@@ -364,6 +364,6 @@ def test_uncontained_or_non_regular_sources_are_rejected(
     os.mkfifo(root / "pipe")
     state, package = jinli
     with pytest.raises((OSError, ValueError)):
-        ReportWorkspace(root).create(state, package=package, selected_paths=[selected])
+        ReportWorkspace(root).initialize_report(state, package=package, selected_paths=[selected])
     assert not (root / _REPORT_FILE).exists()
     assert external.read_text(encoding="utf-8") == "outside"

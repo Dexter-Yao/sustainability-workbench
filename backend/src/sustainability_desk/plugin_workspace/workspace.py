@@ -195,7 +195,7 @@ class ReportWorkspace:
         """Anchor all file access to the selected project root."""
         self._root = root.resolve(strict=True)
 
-    def create(
+    def initialize_report(
         self,
         state: StoredReportStateV4,
         *,
