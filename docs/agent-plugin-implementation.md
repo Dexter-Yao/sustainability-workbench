@@ -21,6 +21,14 @@
 
 DeepSeek Harness 在 Codex 路径确定后复用同一报告数据、编辑校验和 Word 路径，只适配宿主安装、界面挂载及选区回传。两个宿主均以合成数据验收，插件模型使用宿主自身的登录与额度。脚本、编辑面板、报告诊断和导出均无需第二套模型密钥。
 
+DeepSeek Harness 已有 [Documents 社区插件](https://github.com/ahmadfarizoffice-dotcom/dsh-doc-editor-plugin)，主栏编辑器与 Agent 工具共用一份文档模型。适配时可参考其面板挂载和会话连接，按本项目合成语料验证报告写入与 Word 保真。
+
+## 分发入口
+
+Codex 先用仓库级 marketplace 做安装验收，受邀试用可通过 Git marketplace 分发。接收人需要有相应仓库的访问权限。若带本机 MCP 服务，公开目录要求提交方先获 OpenAI 合作伙伴资格。宿主验证完成后，再决定目录上架路线。见 [Codex 插件分发](https://developers.openai.com/plugins/build/plugins) 与 [仅桌面插件提交流程](https://developers.openai.com/plugins/deploy/desktop-only)。
+
+DeepSeek Harness 适配时验证 npm 包安装和自定义索引的发现入口。见 [DeepSeek Harness 插件市场指南](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/user/guide/plugin-market.md)。
+
 ## 基础验收与协作
 
 1. 合成报告可在无数据库和无模型 SDK 的进程中装配、保存并重载，重载前后诊断一致。
