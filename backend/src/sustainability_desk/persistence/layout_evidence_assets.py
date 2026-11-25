@@ -10,7 +10,14 @@ from datetime import datetime
 from typing import Literal
 from uuid import UUID
 
-import asyncpg
+import sqlite3
+
+from sustainability_desk.persistence.sqlite_db import (
+    SQLiteDatabase,
+    fetch_one,
+    fetch_all,
+    execute,
+)
 
 
 class LayoutEvidenceAssetError(RuntimeError):
@@ -58,7 +65,7 @@ def _certificate_fact(value: object) -> dict | None:
     return value if isinstance(value, dict) else None
 
 
-def _record(row: asyncpg.Record) -> LayoutAssetRecord:
+def _record(row: sqlite3.Row) -> LayoutAssetRecord:
     return LayoutAssetRecord(
         asset_id=row["id"],
         material_source_id=row["material_source_id"],
@@ -77,8 +84,8 @@ def _record(row: asyncpg.Record) -> LayoutAssetRecord:
     )
 
 
-async def promote_layout_asset(
-    pool: asyncpg.Pool,
+def promote_layout_asset_in_transaction(
+    connection: sqlite3.Connection,
     *,
     report_id: UUID,
     account_id: UUID,
@@ -103,20 +110,20 @@ async def promote_layout_asset(
     （certificate_fact_source='user'）不因识别重跑被覆盖。
     """
 
-    row = await pool.fetchrow(
+    row = fetch_one(connection,
         """
         insert into evidence_assets (
           id, account_id, report_id, material_source_id, intended_use,
-          rights_confirmed, approved, alt_text, created_by_identity,
+          rights_confirmed, approved, alt_text,
           caption, caption_source, width_px, height_px, category,
           placement_scope_id, status, version, fingerprint,
           certificate_fact, certificate_fact_source
         ) values (
-          gen_random_uuid(), $1, $2, $3, 'layout_asset',
-          true, true, $4, null,
-          $5, 'agent', $6, $7, $8,
-          $9, 'confirmed', 1, $10,
-          $11, case when $11::jsonb is null then null else 'agent' end
+          new_uuid(), ?1, ?2, ?3, 'layout_asset',
+          true, true, ?4,
+          ?5, 'agent', ?6, ?7, ?8,
+          ?9, 'confirmed', 1, ?10,
+          ?11, case when ?11 is null then null else 'agent' end
         )
         on conflict (report_id, material_source_id) do update
         set alt_text = excluded.alt_text,
@@ -142,10 +149,9 @@ async def promote_layout_asset(
             status = 'confirmed',
             approved = true,
             rights_confirmed = true,
-            created_by_identity = null,
             version = evidence_assets.version + 1,
             fingerprint = excluded.fingerprint,
-            updated_at = now()
+            updated_at = utc_now()
         returning id
         """,
         account_id,
@@ -166,7 +172,7 @@ async def promote_layout_asset(
 
 
 async def update_layout_asset_caption(
-    pool: asyncpg.Pool,
+    database: SQLiteDatabase,
     *,
     report_id: UUID,
     asset_id: UUID,
@@ -174,22 +180,26 @@ async def update_layout_asset_caption(
 ) -> None:
     """用户手动改写题注；caption_source 转为 'user'，后续重跑不再覆盖。"""
 
-    result = await pool.execute(
-        """
-        update evidence_assets
-        set caption = $3, caption_source = 'user', updated_at = now()
-        where id = $1 and report_id = $2 and status = 'confirmed'
-        """,
-        asset_id,
-        report_id,
-        caption,
-    )
-    if result != "UPDATE 1":
-        raise LayoutEvidenceAssetError(str(asset_id))
+    def operation(connection: sqlite3.Connection) -> None:
+
+        result = execute(connection,
+            """
+            update evidence_assets
+            set caption = ?3, caption_source = 'user', updated_at = utc_now()
+            where id = ?1 and report_id = ?2 and status = 'confirmed'
+            """,
+            asset_id,
+            report_id,
+            caption,
+        )
+        if result.rowcount != 1:
+            raise LayoutEvidenceAssetError(str(asset_id))
+
+    return await database.write(operation)
 
 
 async def update_layout_asset_certificate_fact(
-    pool: asyncpg.Pool,
+    database: SQLiteDatabase,
     *,
     report_id: UUID,
     asset_id: UUID,
@@ -200,93 +210,99 @@ async def update_layout_asset_certificate_fact(
     与题注同型：识别结论进报告正文与成果章，用户有权更正且更正不被机器覆盖。
     """
 
-    result = await pool.execute(
-        """
-        update evidence_assets
-        set certificate_fact = $3,
-            certificate_fact_source = 'user',
-            updated_at = now()
-        where id = $1 and report_id = $2 and status = 'confirmed'
-        """,
-        asset_id,
-        report_id,
-        json.dumps(certificate_fact, ensure_ascii=False),
-    )
-    if result != "UPDATE 1":
-        raise LayoutEvidenceAssetError(str(asset_id))
+    def operation(connection: sqlite3.Connection) -> None:
+
+        result = execute(connection,
+            """
+            update evidence_assets
+            set certificate_fact = ?3,
+                certificate_fact_source = 'user',
+                updated_at = utc_now()
+            where id = ?1 and report_id = ?2 and status = 'confirmed'
+            """,
+            asset_id,
+            report_id,
+            json.dumps(certificate_fact, ensure_ascii=False),
+        )
+        if result.rowcount != 1:
+            raise LayoutEvidenceAssetError(str(asset_id))
+
+    return await database.write(operation)
 
 
 async def list_layout_assets_for_report(
-    pool: asyncpg.Pool,
+    database: SQLiteDatabase,
     report_id: UUID,
 ) -> tuple[LayoutAssetRecord, ...]:
     """读取当前报告全部 confirmed 排版素材证据资产，按建立时间排序。"""
 
-    rows = await pool.fetch(
-        """
-        select id, material_source_id, placement_scope_id, category,
-               caption, caption_source, alt_text, certificate_fact, version,
-               fingerprint, width_px, height_px, created_at, updated_at
-        from evidence_assets
-        where report_id = $1 and intended_use = 'layout_asset' and status = 'confirmed'
-        order by created_at, id
-        """,
-        report_id,
-    )
-    return tuple(_record(row) for row in rows)
+    def operation(connection: sqlite3.Connection) -> tuple[LayoutAssetRecord, ...]:
+
+        rows = fetch_all(connection,
+            """
+            select id, material_source_id, placement_scope_id, category,
+                   caption, caption_source, alt_text, certificate_fact, version,
+                   fingerprint, width_px, height_px, created_at, updated_at
+            from evidence_assets
+            where report_id = ?1 and intended_use = 'layout_asset' and status = 'confirmed'
+            order by created_at, id
+            """,
+            report_id,
+        )
+        return tuple(_record(row) for row in rows)
+
+    return await database.read(operation)
 
 
 async def current_layout_asset_records(
-    pool: asyncpg.Pool,
+    database: SQLiteDatabase,
     report_id: UUID,
 ) -> tuple[CurrentLayoutAssetRecord, ...]:
     """读取每个 active 排版素材 binding 对应的最新成功识别资产，供生成期放置使用。"""
 
-    rows = await pool.fetch(
-        """
-        select asset.id, asset.material_source_id, asset.placement_scope_id,
-               asset.category, asset.caption, asset.caption_source,
-               asset.alt_text, asset.certificate_fact, asset.version,
-               asset.fingerprint, asset.width_px, asset.height_px,
-               asset.created_at, asset.updated_at, binding.created_at as binding_created_at
-        from report_material_bindings binding
-        join material_workspaces workspace on workspace.id = binding.workspace_id
-        join lateral (
-          select revision.role
-          from user_file_declaration_revisions revision
-          where revision.binding_id = binding.id
-          order by revision.revision desc, revision.id desc
-          limit 1
-        ) declaration on true
-        join evidence_assets asset
-          on asset.material_source_id = binding.source_id
-         and asset.report_id = workspace.report_id
-         and asset.status = 'confirmed'
-         and asset.intended_use = 'layout_asset'
-        where workspace.report_id = $1
-          and binding.status = 'active'
-          and declaration.role = 'layout_asset'
-        order by binding.created_at, binding.id
-        """,
-        report_id,
-    )
-    return tuple(
-        CurrentLayoutAssetRecord(
-            asset_id=row["id"],
-            material_source_id=row["material_source_id"],
-            placement_scope_id=row["placement_scope_id"],
-            category=row["category"],
-            caption=row["caption"],
-            caption_source=row["caption_source"],
-            alt_text=row["alt_text"],
-            certificate_fact=_certificate_fact(row["certificate_fact"]),
-            version=int(row["version"]),
-            fingerprint=row["fingerprint"],
-            width_px=row["width_px"],
-            height_px=row["height_px"],
-            created_at=row["created_at"],
-            updated_at=row["updated_at"],
-            binding_created_at=row["binding_created_at"],
+    def operation(connection: sqlite3.Connection) -> tuple[CurrentLayoutAssetRecord, ...]:
+
+        rows = fetch_all(connection,
+            """
+            select asset.id, asset.material_source_id, asset.placement_scope_id,
+                   asset.category, asset.caption, asset.caption_source,
+                   asset.alt_text, asset.certificate_fact, asset.version,
+                   asset.fingerprint, asset.width_px, asset.height_px,
+                   asset.created_at, asset.updated_at, binding.created_at as binding_created_at
+            from report_material_bindings binding
+            join material_workspaces workspace on workspace.id = binding.workspace_id
+            join current_file_declarations declaration on declaration.binding_id = binding.id
+            join evidence_assets asset
+              on asset.material_source_id = binding.source_id
+             and asset.report_id = workspace.report_id
+             and asset.status = 'confirmed'
+             and asset.intended_use = 'layout_asset'
+            where workspace.report_id = ?1
+              and binding.status = 'active'
+              and declaration.role = 'layout_asset'
+            order by binding.created_at, binding.id
+            """,
+            report_id,
         )
-        for row in rows
-    )
+        return tuple(
+            CurrentLayoutAssetRecord(
+                asset_id=row["id"],
+                material_source_id=row["material_source_id"],
+                placement_scope_id=row["placement_scope_id"],
+                category=row["category"],
+                caption=row["caption"],
+                caption_source=row["caption_source"],
+                alt_text=row["alt_text"],
+                certificate_fact=_certificate_fact(row["certificate_fact"]),
+                version=int(row["version"]),
+                fingerprint=row["fingerprint"],
+                width_px=row["width_px"],
+                height_px=row["height_px"],
+                created_at=row["created_at"],
+                updated_at=row["updated_at"],
+                binding_created_at=row["binding_created_at"],
+            )
+            for row in rows
+        )
+
+    return await database.read(operation)

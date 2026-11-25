@@ -1,13 +1,12 @@
 # ABOUTME: 产品生成任务投影集成测试——running 写入、逐调用用量聚合和最终状态更新。
-# ABOUTME: 直连本地 Supabase Postgres；栈未启动时跳过，账号归属通过 reports.account_id。
+# ABOUTME: 使用临时 SQLite 数据库，账号归属通过 reports.account_id。
 from __future__ import annotations
 
-from uuid import uuid4
+from sqlite_test_support import create_report, read_row
 
-import asyncpg
+
 import pytest
 
-from sustainability_desk.contract.contract_version import contract_version
 from sustainability_desk.llm.ai_observability import (
     ModelTraceRequest,
     ModelTraceResult,
@@ -15,8 +14,6 @@ from sustainability_desk.llm.ai_observability import (
     observe_generation,
     record_model_invocation,
 )
-from sustainability_desk.persistence import reports as reports_dal
-from sustainability_desk.persistence.db import _init_connection
 from sustainability_desk.persistence.generation_runs import (
     finish_generation_run,
     finish_generation_run_safely,
@@ -24,38 +21,13 @@ from sustainability_desk.persistence.generation_runs import (
     start_generation_run_safely,
 )
 from stage_test_support import TEST_UNIT_STAGE, unit_span
-from knowledge_package_fixtures import SSE_PACKAGE
 
-LOCAL_DB = "postgresql://postgres:postgres@127.0.0.1:54322/postgres"
 STATE_V4 = {"version": 4, "fields": {}, "intakeItems": {}, "generatedBlocks": {}, "tableBlocks": {}}
 
 
 @pytest.fixture
-async def pool():
-    try:
-        value = await asyncpg.create_pool(
-            LOCAL_DB, min_size=1, max_size=3, init=_init_connection, timeout=3
-        )
-    except OSError:
-        pytest.skip("本地 Supabase 栈未启动")
-    yield value
-    await value.close()
-
-
-@pytest.fixture
-async def report(pool):
-    owner = uuid4()
-    await pool.execute("insert into auth.users (id) values ($1)", owner)
-    account_id = await pool.fetchval(
-        "insert into accounts (email) values ($1) returning id", f"runs-{owner}@example.edu.cn"
-    )
-    summary = await reports_dal.create_report(
-        pool, account_id, "观测测试", "lightweight", "sse_zh_hans@1", "customer",
-        contract_version(SSE_PACKAGE), STATE_V4, 1, "local_single_user@1"
-    )
-    yield summary
-    await pool.execute("delete from public.accounts where id = $1", account_id)
-    await pool.execute("delete from auth.users where id = $1", owner)
+async def report(database, workbench):
+    return (await create_report(database, workbench[1].account_id)).id
 
 
 def _run(report_id, tmp_path):
@@ -68,9 +40,9 @@ def _run(report_id, tmp_path):
     )
 
 
-async def test_generation_run_aggregates_model_invocations(pool, report, tmp_path):
-    run = _run(report.id, tmp_path)
-    await start_generation_run(pool, run)
+async def test_generation_run_aggregates_model_invocations(database, report, tmp_path):
+    run = _run(report, tmp_path)
+    await start_generation_run(database, run)
     with unit_span(run), observe_generation(run):
         record_model_invocation(
             run.invocation(),
@@ -90,9 +62,9 @@ async def test_generation_run_aggregates_model_invocations(pool, report, tmp_pat
             transport_attempts=2,
             prompt_hash="sha256:second",
         )
-    await finish_generation_run(pool, run)
+    await finish_generation_run(database, run)
 
-    row = await pool.fetchrow("select * from generation_runs where id = $1", run.runId)
+    row = await read_row(database, "select * from generation_runs where id = ?1", run.runId)
     assert row["status"] == "succeeded"
     assert row["model_invocations"] == 2
     assert row["provider_requests"] == 3
@@ -102,17 +74,17 @@ async def test_generation_run_aggregates_model_invocations(pool, report, tmp_pat
     assert row["transport_attempts"] == 3
     assert row["finished_at"] is not None
 
-    audit = await pool.fetchrow(
-        "select actor, payload from report_events where report_id = $1 and event_type = 'generation_finished'",
-        report.id,
+    audit = await read_row(database,
+        "select actor, payload AS \"payload [JSON_TEXT]\" from report_events where report_id = ?1 and event_type = 'generation_finished'",
+        report,
     )
     assert audit["actor"] == "llm"
     assert audit["payload"]["runId"] == run.runId
 
 
-async def test_failed_generation_run_is_persisted(pool, report, tmp_path):
-    run = _run(report.id, tmp_path)
-    await start_generation_run(pool, run)
+async def test_failed_generation_run_is_persisted(database, report, tmp_path):
+    run = _run(report, tmp_path)
+    await start_generation_run(database, run)
     with pytest.raises(RuntimeError):
         with unit_span(run), observe_generation(run):
             record_model_invocation(
@@ -128,14 +100,14 @@ async def test_failed_generation_run_is_persisted(pool, report, tmp_path):
                 prompt_hash="sha256:failed",
             )
             raise RuntimeError("model failed")
-    await finish_generation_run(pool, run)
+    await finish_generation_run(database, run)
 
-    row = await pool.fetchrow("select status, error_code, transport_attempts from generation_runs where id = $1", run.runId)
+    row = await read_row(database, "select status, error_code, transport_attempts from generation_runs where id = ?1", run.runId)
     assert tuple(row) == ("failed", "RuntimeError", 3)
 
 
 async def test_safe_wrappers_skip_missing_pool(report, tmp_path):
-    run = _run(report.id, tmp_path)
+    run = _run(report, tmp_path)
     await start_generation_run_safely(None, run)
     with unit_span(run), observe_generation(run):
         pass

@@ -16,6 +16,7 @@ from sustainability_desk.material.intake.models import (
 from sustainability_desk.material.workspace import MaterialRequestError, MaterialWorkspaceService
 from sustainability_desk.persistence import material_intake as material_dal
 from knowledge_package_fixtures import SSE_PACKAGE
+from sqlite_test_support import create_report, read_rows, reserve_file, write_sql
 
 
 def _file(kind: str, *, pdf_page_count: int | None = None) -> ValidatedMaterialFile:
@@ -160,100 +161,42 @@ def test_declaration_revision_owns_persistent_revision_identity() -> None:
     )
 
 
-@pytest.mark.asyncio
-async def test_failed_sources_do_not_count_toward_report_file_capacity() -> None:
-    captured: list[str] = []
-
-    class _Connection:
-        async def fetchval(self, sql: str, _workspace_id):
-            captured.append(sql)
-            return 29
-
-    assert await material_dal.active_report_file_count(
-        _Connection(),  # type: ignore[arg-type]
-        uuid4(),
-    ) == 29
-    assert "binding.status = 'active'" in captured[0]
-    assert "source.status not in ('failed', 'deleted')" in captured[0]
+@pytest.fixture
+async def registered_file(database, workbench):
+    account_id = workbench[1].account_id
+    report = await create_report(database, account_id)
+    declaration = UserFileDeclaration(role="semantic_material", topic_tags=["climate_change"], description="")
+    workspace, source, binding = await reserve_file(database, account_id, report, _file("docx"), declaration)
+    return account_id, workspace, source, binding
 
 
 @pytest.mark.asyncio
-async def test_declaration_update_appends_revision_instead_of_overwriting() -> None:
-    workspace_id = uuid4()
-    account_id = uuid4()
-    binding_id = uuid4()
-    source_id = uuid4()
-    revision_id = uuid4()
-    now = datetime.now(timezone.utc)
-    statements: list[str] = []
+async def test_failed_sources_do_not_count_toward_report_file_capacity(database, registered_file) -> None:
+    _, workspace, source, _ = registered_file
+    def count(connection):
+        return material_dal.active_report_file_count(connection, workspace.id)
+    assert await database.read(count) == 1
+    await write_sql(database, "UPDATE material_sources SET status = 'failed' WHERE id = ?", source.id)
+    assert await database.read(count) == 0
 
-    class _Transaction:
-        async def __aenter__(self):
-            return None
 
-        async def __aexit__(self, *_args):
-            return None
-
-    class _Connection:
-        def transaction(self):
-            return _Transaction()
-
-        async def fetchrow(self, sql: str, *_args):
-            statements.append(sql)
-            if "select binding.id" in sql:
-                return {"id": binding_id, "status": "active", "source_id": source_id}
-            return {
-                "declaration_revision_id": revision_id,
-                "binding_id": binding_id,
-                "revision": 2,
-                "description": "公司 2025 年能源管理制度及执行记录，用于气候议题说明。",
-                "role": "semantic_material",
-                "topic_tags": ["climate_change"],
-                "asset_title": None,
-                "declared_at": now,
-            }
-
-        async def fetchval(self, sql: str, *_args):
-            statements.append(sql)
-            return 1
-
-        async def execute(self, sql: str, *_args):
-            statements.append(sql)
-            return "INSERT 0 1"
-
-    connection = _Connection()
-
-    class _Acquire:
-        async def __aenter__(self):
-            return connection
-
-        async def __aexit__(self, *_args):
-            return None
-
-    class _Pool:
-        def acquire(self):
-            return _Acquire()
-
+@pytest.mark.asyncio
+async def test_declaration_update_appends_revision_instead_of_overwriting(database, registered_file) -> None:
+    account_id, workspace, _, binding = registered_file
+    declaration = UserFileDeclaration(
+        description="公司 2025 年能源管理制度及执行记录，用于气候议题说明。",
+        role="semantic_material",
+        topic_tags=["climate_change"],
+    )
     revision = await material_dal.update_report_file_declaration(
-        _Pool(),  # type: ignore[arg-type]
-        account_id=account_id,
-        workspace_id=workspace_id,
-        binding_id=binding_id,
-        declaration=UserFileDeclaration(
-            description="公司 2025 年能源管理制度及执行记录，用于气候议题说明。",
-            role="semantic_material",
-            topic_tags=["climate_change"],
-        ),
-        expected_revision=1,
+        database, account_id=account_id, workspace_id=workspace.id,
+        binding_id=binding.binding_id, declaration=declaration, expected_revision=1,
     )
 
-    assert revision.revision_id == revision_id
+    rows = await read_rows(
+        database, "SELECT id, revision, description FROM user_file_declaration_revisions WHERE binding_id = ? ORDER BY revision",
+        binding.binding_id,
+    )
+    assert [(row["revision"], row["description"]) for row in rows] == [(1, ""), (2, declaration.description)]
+    assert rows[1]["id"] == revision.revision_id
     assert revision.revision == 2
-    assert any(
-        "insert into user_file_declaration_revisions" in statement
-        for statement in statements
-    )
-    assert not any(
-        "update user_file_declaration_revisions" in statement
-        for statement in statements
-    )

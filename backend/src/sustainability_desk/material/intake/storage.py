@@ -1,17 +1,11 @@
-# ABOUTME: 私有 materials bucket 的后端专用对象客户端。
-# ABOUTME: 对象路径仅含内部 UUID；所有失败显式抛出，service key 不得进入浏览器或日志。
-# ABOUTME(en): Backend-only object client for the private materials bucket.
-# ABOUTME(en): Object paths carry internal UUIDs only; failures raise explicitly and the service key stays server-side.
+# ABOUTME(en): Stores original material files using app-owned identifiers in private local storage.
 from __future__ import annotations
 
 from uuid import UUID
 
-import httpx
-
 from sustainability_desk.material.intake.models import MaterialKind
-from sustainability_desk.persistence.local_storage_transport import LocalStorageTransport
-from sustainability_desk.persistence.private_storage_transport import (
-    PrivateStorageTransport,
+from sustainability_desk.persistence.local_storage_transport import (
+    LocalStorageTransport,
     PrivateStorageTransportError,
 )
 from sustainability_desk.persistence.settings import PersistenceSettings
@@ -23,30 +17,15 @@ class MaterialStorageError(RuntimeError):
     """私有资料对象操作失败。"""
 
 
+class MaterialObjectExistsError(MaterialStorageError):
+    """A previous attempt already published this private original."""
+
+
 class MaterialStorageClient:
-    """操作私有资料对象；后端选定 transport，调用方不关心对象落在哪里。
+    """Own the object naming and read/write interface for report originals."""
 
-    两种 transport 同形：配了 `local_storage_root` 走本机磁盘（默认），留空则回到
-    Supabase Storage REST。前者让安装不必拉 storage-api 镜像（约 818 MB），
-    而本产品对对象存储的全部用法只有写、读、删三件事。
-
-    显式传入 `client` 时一律走 REST transport：那是测试注入 MockTransport 的路径，
-    也是真要连 Supabase 时的用法——传了 HTTP 客户端却被存到磁盘会让测试静默失真。
-    """
-
-    def __init__(
-        self,
-        settings: PersistenceSettings,
-        *,
-        client: httpx.AsyncClient | None = None,
-    ) -> None:
-        try:
-            if client is None and settings.uses_local_object_storage:
-                self._transport = LocalStorageTransport(settings)
-            else:
-                self._transport = PrivateStorageTransport(settings, client=client)
-        except PrivateStorageTransportError as error:
-            raise MaterialStorageError(str(error)) from error
+    def __init__(self, settings: PersistenceSettings) -> None:
+        self._transport = LocalStorageTransport(settings)
 
     @staticmethod
     def object_path(
@@ -66,6 +45,8 @@ class MaterialStorageClient:
                 MATERIALS_BUCKET, object_path, data, media_type=media_type
             )
         except PrivateStorageTransportError as error:
+            if error.status_code == 409:
+                raise MaterialObjectExistsError(str(error)) from error
             raise MaterialStorageError(str(error)) from error
 
     async def download(

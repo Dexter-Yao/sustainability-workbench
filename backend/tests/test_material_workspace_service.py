@@ -46,13 +46,14 @@ from sustainability_desk.material.workspace import (
 )
 from sustainability_desk.material.workspace import MaterialConflictError
 from sustainability_desk.material.workspace import MaterialRequestError
+from sqlite_test_support import create_report, read_row, reserve_file, write_sql
 from sustainability_desk.persistence import material_intake as material_dal
 from knowledge_package_fixtures import SSE_PACKAGE
 
 
 def _service() -> MaterialWorkspaceService:
     return MaterialWorkspaceService(knowledge_package=SSE_PACKAGE, 
-        pool=object(),  # type: ignore[arg-type]
+        database=object(),  # type: ignore[arg-type]
         account_id=uuid4(),
         report_id=uuid4(),
         report_contract_version="contract-1",
@@ -82,7 +83,7 @@ async def test_report_file_remove_and_restore_only_mutate_binding(monkeypatch) -
 
     primary = _PrimaryStorage()
     service = MaterialWorkspaceService(knowledge_package=SSE_PACKAGE, 
-        pool=object(),  # type: ignore[arg-type]
+        database=object(),  # type: ignore[arg-type]
         account_id=uuid4(),
         report_id=uuid4(),
         report_contract_version="contract-1",
@@ -439,7 +440,7 @@ async def test_authorized_service_denies_when_report_capability_is_disabled(
     async def summary(*_args):
         return _Summary()
 
-    monkeypatch.setattr(material_router, "get_account_context", context)
+    monkeypatch.setattr(material_router, "read_account_context", context)
     monkeypatch.setattr(material_router.reports_dal, "get_report_summary", summary)
     monkeypatch.setattr(
         material_router,
@@ -453,7 +454,7 @@ async def test_authorized_service_denies_when_report_capability_is_disabled(
     with pytest.raises(HTTPException) as raised:
         await material_router.authorized_material_service(
             uuid4(),
-            AuthenticatedUser(subject=uuid4(), email=None),
+            AuthenticatedUser(account_id=uuid4()),
             object(),  # type: ignore[arg-type]
         )
     assert raised.value.status_code == 403
@@ -465,7 +466,7 @@ async def test_upload_batch_reuses_duplicate_source_and_audits_all_decisions(
 ) -> None:
     primary = _PrimaryStorage()
     service = MaterialWorkspaceService(knowledge_package=SSE_PACKAGE, 
-        pool=object(),  # type: ignore[arg-type]
+        database=object(),  # type: ignore[arg-type]
         account_id=uuid4(),
         report_id=uuid4(),
         report_contract_version="contract-1",
@@ -513,6 +514,7 @@ async def test_upload_batch_reuses_duplicate_source_and_audits_all_decisions(
 
     async def finalize(*_args, **kwargs):
         finalized.append(kwargs["ingress_decision"])
+        return True
 
     async def record(*_args, **kwargs):
         recorded_decisions.extend(kwargs["decisions"])
@@ -824,119 +826,55 @@ async def test_review_decision_rejects_stale_ui_fingerprint(monkeypatch) -> None
 
 
 @pytest.mark.asyncio
-async def test_operator_review_decision_is_persisted_as_human_event_actor() -> None:
-    calls = []
+async def test_operator_review_decision_is_persisted_as_human_event_actor(database, workbench) -> None:
+    account_id = workbench[1].account_id
+    report = await create_report(database, account_id)
+    filename = "复杂对象.docx"
+    workspace, source, _ = await reserve_file(
+        database, account_id, report,
+        ValidatedMaterialFile(
+            filename=filename, kind="docx", size_bytes=10, sha256="a" * 64,
+            media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        ),
+        UserFileDeclaration(role="semantic_material", topic_tags=["comprehensive"], description=""),
+    )
     now = datetime.now(timezone.utc)
-    source_id = uuid4()
     material = NormalizedMaterial(
-        source_id=source_id,
-        source_label="复杂对象.docx",
-        summary="已提取",
-        fragments=[],
-        processing_steps=[],
+        source_id=source.id, source_label=filename, summary="已提取", fragments=[], processing_steps=[],
     )
     step = ProcessingStep(
-        step="parsed",
-        processor="deterministic",
-        status="warning",
-        parser="python-docx",
-        input_fingerprint="a" * 64,
-        output_fingerprint="b" * 64,
-        quality_flags=[],
-        started_at=now,
-        completed_at=now,
+        step="parsed", processor="deterministic", status="warning", parser="python-docx",
+        input_fingerprint="a" * 64, output_fingerprint="b" * 64,
+        quality_flags=[], started_at=now, completed_at=now,
     )
-    source = MaterialSource(
-        id=source_id,
-        workspace_id=uuid4(),
-        account_id=uuid4(),
-        source_label="复杂对象.docx",
-        filename="复杂对象.docx",
-        object_path="opaque/source.docx",
-        kind="docx",
-        media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-        size_bytes=10,
-        sha256="a" * 64,
-        status="needs_attention",
-        normalized_material=material,
-        processing_steps=[step],
+    await write_sql(
+        database,
+        "UPDATE material_sources SET status = 'needs_attention', normalized_material = ?, processing_steps = ? WHERE id = ?",
+        material.model_dump(mode="json"), [step.model_dump(mode="json")], source.id,
     )
-    expected_fingerprint = source.normalized_material_fingerprint
-    assert expected_fingerprint is not None
-
-    class Transaction:
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, *_args):
-            return False
-
-    class Connection:
-        def transaction(self):
-            return Transaction()
-
-        async def fetchrow(self, *_args):
-            return {
-                "id": resolution.source_id,
-                "workspace_id": workspace_id,
-                "account_id": account_id,
-                "source_label": "复杂对象.docx",
-                "original_filename": "复杂对象.docx",
-                "object_path": "opaque/source.docx",
-                "kind": "docx",
-                "media_type": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                "size_bytes": 10,
-                "sha256": "a" * 64,
-                "status": "needs_attention",
-                "scope_kind": "uncertain",
-                "report_section_ids": [],
-                "normalized_material": material.model_dump(mode="json"),
-                "processing_steps": [step.model_dump(mode="json")],
-                "error": None,
-                "created_at": now,
-                "updated_at": now,
-            }
-
-        async def execute(self, query, *args):
-            calls.append((query, args))
-
-    class Pool:
-        def acquire(self):
-            connection = Connection()
-
-            class Acquire:
-                async def __aenter__(self):
-                    return connection
-
-                async def __aexit__(self, *_args):
-                    return False
-
-            return Acquire()
-
-    resolution = MaterialSourceReviewDecision(
-        source_id=source_id,
-        normalized_material_fingerprint=expected_fingerprint,
-        decision="reviewed_accepted",
-        actor="operator",
-        reason="本地验收人工复核。",
+    ready_for_review = await material_dal.get_source(
+        database, account_id=account_id, workspace_id=workspace.id, source_id=source.id,
     )
-    workspace_id = uuid4()
-    account_id = uuid4()
-
+    fingerprint = ready_for_review.normalized_material_fingerprint
+    assert fingerprint is not None
     await material_dal.record_source_review_decision(
-        Pool(),  # type: ignore[arg-type]
+        database,
         account_id=account_id,
-        workspace_id=workspace_id,
-        decision=resolution,
+        workspace_id=workspace.id,
+        decision=MaterialSourceReviewDecision(
+            source_id=source.id, normalized_material_fingerprint=fingerprint,
+            decision="reviewed_accepted", actor="operator", reason="本地验收人工复核。",
+        ),
     )
 
-    query, args = calls[0]
-    assert "values ($1, $2, $3, 'source_review_decided', $4)" in query
-    assert "insert into material_events" in query
-    assert "update material_events" not in query and "delete from material_events" not in query
-    assert args[-2] == "operator"
-    assert "actor" not in args[-1]
-    assert args[-1]["reason"] == "本地验收人工复核。"
+    row = await read_row(
+        database,
+        "SELECT actor, payload FROM material_events WHERE event_type = 'source_review_decided' AND source_id = ?",
+        source.id,
+    )
+    assert row["actor"] == "operator"
+    assert "actor" not in row["payload"]
+    assert row["payload"]["reason"] == "本地验收人工复核。"
 
 
 def _binding_row(
@@ -1038,7 +976,7 @@ async def test_confirm_material_set_rejects_when_description_pending(monkeypatch
     workspace_id = uuid4()
     binding_id, source_id = uuid4(), uuid4()
     service = MaterialWorkspaceService(knowledge_package=SSE_PACKAGE, 
-        pool=object(),  # type: ignore[arg-type]
+        database=object(),  # type: ignore[arg-type]
         account_id=uuid4(),
         report_id=uuid4(),
         report_contract_version="contract-1",
@@ -1092,7 +1030,7 @@ async def test_confirm_material_set_enqueues_semantic_and_layout_bindings_then_s
         uuid4(),
     )
     service = MaterialWorkspaceService(knowledge_package=SSE_PACKAGE, 
-        pool=object(),  # type: ignore[arg-type]
+        database=object(),  # type: ignore[arg-type]
         account_id=uuid4(),
         report_id=uuid4(),
         report_contract_version="contract-1",
@@ -1185,7 +1123,7 @@ async def test_confirm_material_set_does_not_record_fingerprint_when_enqueue_fai
 
     workspace_id = uuid4()
     service = MaterialWorkspaceService(knowledge_package=SSE_PACKAGE, 
-        pool=object(),  # type: ignore[arg-type]
+        database=object(),  # type: ignore[arg-type]
         account_id=uuid4(),
         report_id=uuid4(),
         report_contract_version="contract-1",
@@ -1252,7 +1190,7 @@ def test_material_set_confirmation_status_recomputes_from_active_bindings_not_st
         sha256_suffix="1",
     )
     service = MaterialWorkspaceService(knowledge_package=SSE_PACKAGE, 
-        pool=object(),  # type: ignore[arg-type]
+        database=object(),  # type: ignore[arg-type]
         account_id=uuid4(),
         report_id=uuid4(),
         report_contract_version="contract-1",
@@ -1376,7 +1314,7 @@ def _declaration_update_harness(
 
     _source, binding, _declaration = row
     service = MaterialWorkspaceService(knowledge_package=SSE_PACKAGE, 
-        pool=object(),  # type: ignore[arg-type]
+        database=object(),  # type: ignore[arg-type]
         account_id=uuid4(),
         report_id=uuid4(),
         report_contract_version="contract-1",
@@ -1803,7 +1741,7 @@ async def test_autostart_enqueues_when_descriptions_complete() -> None:
     """说明补齐即自动入队解析，用户无需再点一次「开始处理」。"""
 
     service = MaterialWorkspaceService(knowledge_package=SSE_PACKAGE, 
-        pool=object(),  # type: ignore[arg-type]
+        database=object(),  # type: ignore[arg-type]
         account_id=uuid4(),
         report_id=uuid4(),
         report_contract_version="contract-1",
@@ -1826,7 +1764,7 @@ async def test_autostart_stays_in_draft_when_descriptions_missing() -> None:
     """说明未补齐是正常分支：保持 draft 形态，不把用户已保存的说明连带失败。"""
 
     service = MaterialWorkspaceService(knowledge_package=SSE_PACKAGE, 
-        pool=object(),  # type: ignore[arg-type]
+        database=object(),  # type: ignore[arg-type]
         account_id=uuid4(),
         report_id=uuid4(),
         report_contract_version="contract-1",

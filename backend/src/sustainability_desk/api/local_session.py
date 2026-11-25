@@ -1,4 +1,4 @@
-# ABOUTME(en): Candidate HTTP boundary for the standalone loopback application.
+# ABOUTME(en): HTTP boundary for the standalone loopback application.
 # ABOUTME(en): Install the request guard and runtime router together; the launcher owns the listener.
 from __future__ import annotations
 
@@ -119,7 +119,9 @@ def _session_required() -> HTTPException:
 
 def require_local_account(request: Request) -> UUID:
     """Resolve the browser credential pair to an account id."""
-    sessions: LocalSessions = request.app.state.local_sessions
+    sessions = getattr(request.app.state, "local_sessions", None)
+    if sessions is None:
+        raise _session_required()
     address: LoopbackAddress = request.app.state.loopback_address
     account_id = sessions.account_id_for(*_browser_credentials(request, address))
     if account_id is None:

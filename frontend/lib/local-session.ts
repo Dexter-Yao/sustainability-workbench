@@ -7,10 +7,11 @@ const proofKey = "sustainability_desk.session-proof";
 /** Read and remove the fragment before any request or navigation. */
 export function takeLocalLaunchCode(): string | null {
   const { hash, pathname, search } = window.location;
-  if (!hash) return null;
+  if (!hash || pathname !== "/login") return null;
 
-  window.history.replaceState(window.history.state, "", pathname + search);
   const codes = new URLSearchParams(hash.slice(1)).getAll("launch_code");
+  if (!codes.length) return null;
+  window.history.replaceState(window.history.state, "", pathname + search);
   return codes.length === 1 ? codes[0] : "";
 }
 
@@ -57,4 +58,20 @@ export async function endLocalSession(): Promise<Response> {
   });
   if (response.status === 204 || response.status === 401) clearLocalSessionProof();
   return response;
+}
+
+/** Send a protected request only to the current browser origin and never follow redirects. */
+export function localApiFetch(path: string, init?: RequestInit): Promise<Response> {
+  const url = new URL(path, window.location.origin);
+  if (url.origin !== window.location.origin || !url.pathname.startsWith("/api/")) {
+    return Promise.reject(new Error("Invalid workbench API path"));
+  }
+  const headers = { ...Object.fromEntries(new Headers(init?.headers)), ...localSessionHeaders() };
+  return fetch(url.pathname + url.search, {
+    ...init,
+    headers,
+    credentials: "same-origin",
+    redirect: "error",
+    cache: "no-store",
+  });
 }

@@ -9,7 +9,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from sustainability_desk.api import app as api_module
-from sustainability_desk.api.app import app
+from sqlite_test_support import app
 from sustainability_desk.api.auth import AuthenticatedUser, current_user
 from sustainability_desk.runtime_environment import RuntimeEnvironment
 
@@ -17,7 +17,7 @@ from knowledge_package_fixtures import SSE_REPORT_PROFILE_ID
 
 
 def test_only_section_generation_is_public() -> None:
-    paths = {route.path for route in app.routes if hasattr(route, "path")}
+    paths = set(app.openapi()["paths"])
     assert "/api/reports/{report_id}/sections/{section_key}/generations" in paths
     assert "/api/generate" not in paths
     assert "/api/generate-all" not in paths
@@ -28,7 +28,7 @@ def test_only_section_generation_is_public() -> None:
 def test_module_title_rewrite_uses_configured_default_for_execution_and_trace(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    user = AuthenticatedUser(subject=uuid4(), email=None)
+    user = AuthenticatedUser(account_id=uuid4())
     report_id = uuid4()
     monkeypatch.setitem(app.dependency_overrides, current_user, lambda: user)
     monkeypatch.setenv("SUSTAINABILITY_DESK_DEFAULT_MODEL_ID", "openai-compatible")

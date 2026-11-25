@@ -5,7 +5,6 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("@/lib/supabase", () => ({ accessToken: vi.fn().mockResolvedValue("access-token") }));
 
 import { LayoutAssetFigure } from "./layout-asset-figure";
 
@@ -18,6 +17,7 @@ function findByCaptionText(text: string) {
 }
 
 afterEach(() => {
+  sessionStorage.clear();
   cleanup();
   vi.unstubAllGlobals();
   vi.clearAllMocks();
@@ -29,6 +29,7 @@ function pngResponse(): Response {
 
 describe("LayoutAssetFigure", () => {
   it("加载成功后渲染图片（blob URL）", async () => {
+    sessionStorage.setItem("sustainability_desk.session-proof", "test-proof");
     const fetchMock = vi.fn().mockResolvedValue(pngResponse());
     vi.stubGlobal("fetch", fetchMock);
 
@@ -39,7 +40,7 @@ describe("LayoutAssetFigure", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
     const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
     expect(url).toContain("/api/reports/report-1/layout-assets/asset-1/image");
-    expect((init.headers as Record<string, string>).Authorization).toBe("Bearer access-token");
+    expect(new Headers(init.headers).get("X-Workbench-Session-Proof")).toBe("test-proof");
   });
 
   it("同一资产多处渲染只发一次请求（模块级缓存命中）", async () => {

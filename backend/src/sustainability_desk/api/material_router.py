@@ -8,14 +8,14 @@ import json
 from typing import Annotated, Literal
 from uuid import UUID
 
-import asyncpg
+from sustainability_desk.persistence.sqlite_db import SQLiteDatabase
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, UploadFile
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 
+from sustainability_desk.persistence.sqlite_accounts import read_account_context
 from sustainability_desk.accounts.service import (
     AccountEntitlementError,
     AccountNotFoundError,
-    get_account_context,
     report_capabilities,
 )
 from sustainability_desk.api.auth import CurrentUser
@@ -40,11 +40,11 @@ from sustainability_desk.material.intake.public_models import (
 )
 from sustainability_desk.persistence import reports as reports_dal
 from sustainability_desk.persistence.report_lineage import get_projection as get_lineage_projection
-from sustainability_desk.persistence.db import get_pool
+from sustainability_desk.persistence.db import get_database
 
 router = APIRouter(prefix="/api/reports/{report_id}", tags=["materials"])
 
-Pool = Annotated[asyncpg.Pool, Depends(get_pool)]
+Database = Annotated[SQLiteDatabase, Depends(get_database)]
 
 
 class StrictRequest(BaseModel):
@@ -74,13 +74,13 @@ class SourceReviewDecisionRequest(StrictRequest):
 async def authorized_material_service(
     report_id: UUID,
     user: CurrentUser,
-    pool: Pool,
+    database: Database,
 ) -> MaterialWorkspaceService:
     """按 Report Profile 建立资料服务，禁止在两个 Adapter 间复用报告写入语义。"""
     try:
-        context = await get_account_context(pool, user.subject)
+        context = await read_account_context(database, user.account_id)
         summary = await reports_dal.get_report_summary(
-            pool, context.account_id, report_id
+            database, context.account_id, report_id
         )
     except (AccountNotFoundError, AccountEntitlementError):
         raise HTTPException(status_code=403, detail="Account 权益状态异常")
@@ -98,7 +98,7 @@ async def authorized_material_service(
     except ValueError as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
     return MaterialWorkspaceService(
-        pool=pool,
+        database=database,
         account_id=context.account_id,
         report_id=report_id,
         report_contract_version=summary.contract_version,
@@ -338,13 +338,13 @@ async def restore_report_file(
 async def get_report_lineage(
     report_id: UUID,
     service: Service,
-    pool: Pool,
+    database: Database,
 ) -> ReportLineageProjection:
     """返回同一报告授权用户可读的资料—输入—Block 谱系；不返回 Prompt 或原始对象路径。"""
 
     try:
         return await get_lineage_projection(
-            pool,
+            database,
             account_id=service.account_id,
             report_id=report_id,
         )

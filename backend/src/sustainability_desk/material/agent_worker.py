@@ -18,11 +18,10 @@ from sustainability_desk.material.agent_pipeline import (
     process_one_mapping_run,
 )
 from sustainability_desk.material.intake.storage import MaterialStorageClient
-from sustainability_desk.persistence import material_agent_pipeline as pipeline_dal
 from sustainability_desk.persistence import lightweight_report_generations as generation_dal
-from sustainability_desk.persistence.db import create_pool
+from sustainability_desk.persistence.sqlite_db import SQLiteDatabase
+from sustainability_desk.persistence.sqlite_workbench import open_sqlite_workbench
 from sustainability_desk.persistence.settings import persistence_settings
-from sustainability_desk.runtime_environment import assert_environment_boundary, runtime_environment
 from sustainability_desk.persistence.material_agent_pipeline import (
     MaterialAgentPipelineLeaseError,
 )
@@ -75,7 +74,7 @@ class MaterialAgentWorker:
     def __init__(
         self,
         *,
-        pool,
+        database: SQLiteDatabase,
         storage: MaterialStorageClient,
         worker_id: str,
         report_id: UUID | None = None,
@@ -84,7 +83,7 @@ class MaterialAgentWorker:
             "all", "file_agent", "image_agent", "mapping", "report_generation"
         ] = "all",
     ) -> None:
-        self._pool = pool
+        self._database = database
         self._storage = storage
         self._worker_id = worker_id
         self._report_id = report_id
@@ -96,7 +95,7 @@ class MaterialAgentWorker:
 
         if self._job_kind in {"all", "file_agent"}:
             if await process_one_file_agent_run(
-                self._pool,
+                self._database,
                 storage=self._storage,
                 worker_id=self._worker_id,
                 report_id=self._report_id,
@@ -104,7 +103,7 @@ class MaterialAgentWorker:
                 return True
         if self._job_kind in {"all", "image_agent"}:
             if await process_one_image_agent_run(
-                self._pool,
+                self._database,
                 storage=self._storage,
                 worker_id=self._worker_id,
                 report_id=self._report_id,
@@ -112,7 +111,7 @@ class MaterialAgentWorker:
                 return True
         if self._job_kind in {"all", "mapping"}:
             if await process_one_mapping_run(
-                self._pool,
+                self._database,
                 storage=self._storage,
                 worker_id=self._worker_id,
                 report_id=self._report_id,
@@ -121,7 +120,7 @@ class MaterialAgentWorker:
                 return True
         if self._job_kind in {"all", "report_generation"}:
             return await process_one_report_generation(
-                self._pool,
+                self._database,
                 worker_id=self._worker_id,
                 report_id=self._report_id,
                 storage=self._storage,
@@ -151,7 +150,7 @@ class MaterialAgentWorker:
                         return
                     reserved += 1
                 processed = await MaterialAgentWorker(
-                    pool=self._pool,
+                    database=self._database,
                     storage=self._storage,
                     worker_id=f"{self._worker_id}-{index}",
                     report_id=self._report_id,
@@ -165,8 +164,7 @@ class MaterialAgentWorker:
                 if not processed:
                     return
 
-        await pipeline_dal.recover_expired_pipeline_runs(self._pool)
-        await generation_dal.recover_expired_generation_runs(self._pool)
+        await generation_dal.recover_worker_runs(self._database)
         await asyncio.gather(*(consume(index) for index in range(concurrency)))
         return handled
 
@@ -179,7 +177,7 @@ class MaterialAgentWorker:
         """持续并发轮询；停止信号后不再领取新节点。
 
         消费协程数由 SUSTAINABILITY_DESK_MATERIAL_AGENT_WORKER_CONCURRENCY 决定（默认 4，
-        与 drain 同源）；领取互斥由 DAL 的 for update skip locked 保证。过期租约
+        与 drain 同源）；SQLite 写事务保证领取互斥。过期租约
         恢复独立成低频协程，不随消费轮询次数放大。
 
         单节点失败继续消费，但连续失败按指数退避，并在达到
@@ -195,8 +193,7 @@ class MaterialAgentWorker:
         async def recover_loop() -> None:
             while not stop.is_set():
                 try:
-                    await pipeline_dal.recover_expired_pipeline_runs(self._pool)
-                    await generation_dal.recover_expired_generation_runs(self._pool)
+                    await generation_dal.recover_worker_runs(self._database)
                 except Exception:  # noqa: BLE001 — 一次 DB 抖动不得终结整个 worker gather
                     logger.exception("过期租约恢复本轮失败，下一轮重试")
                 try:
@@ -206,7 +203,7 @@ class MaterialAgentWorker:
 
         async def consume(index: int) -> None:
             worker = MaterialAgentWorker(
-                pool=self._pool,
+                database=self._database,
                 storage=self._storage,
                 worker_id=f"{self._worker_id}-{index}",
                 report_id=self._report_id,
@@ -220,7 +217,7 @@ class MaterialAgentWorker:
             while not stop.is_set():
                 try:
                     claimed = await worker.run_once()
-                except MaterialAgentPipelineLeaseError as error:
+                except (MaterialAgentPipelineLeaseError, generation_dal.ReportGenerationLeaseError) as error:
                     # 租约在处理期间过期（本节点耗时超过 lease_seconds）：另一 worker
                     # 已可重新领取，本次结果无处写回。这是可恢复分支，不得让整个进程
                     # 退出——否则一份慢文件会拖垮同批其余文件，且 systemd 重启后重新
@@ -268,7 +265,7 @@ class MaterialAgentWorker:
 
         # 任一消费协程判定环境故障退出时，必须先置停止位再收束同一批协程：
         # 裸 gather 只传播首个异常而放任兄弟协程继续引用连接池，调用方随后
-        # close pool 会打出一串无意义的连接错误。故此处持有 task 句柄，
+        # close database 会打出一串无意义的连接错误。故此处持有 task 句柄，
         # 异常时置位并等待这批既有 task 自行收尾，而非另起一批新协程。
         tasks = [
             asyncio.ensure_future(coro)
@@ -346,39 +343,28 @@ async def _main(argv: list[str] | None = None) -> None:
     if args.mapping_scope_id is not None and args.job_kind != "mapping":
         parser.error("--mapping-scope-id 仅可与 --job-kind mapping 一起使用")
     settings = persistence_settings()
-    if not settings.database_url:
-        raise RuntimeError(
-            "SUSTAINABILITY_DESK_DATABASE_URL 未配置，material agent worker 无法启动"
-        )
-    assert_environment_boundary(
-        runtime_environment(),
-        persistence_configured=settings.configured,
-        supabase_url=settings.supabase_url,
-    )
-    pool = await create_pool(settings)
+    settings.data_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    database, _owner = await open_sqlite_workbench(settings.database_path)
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
     for name in (signal.SIGINT, signal.SIGTERM):
         loop.add_signal_handler(name, stop.set)
-    try:
-        worker = MaterialAgentWorker(
-            pool=pool,
-            storage=MaterialStorageClient(settings),
-            worker_id=args.worker_id or f"material-agent-worker-{os.getpid()}",
-            report_id=args.report_id,
-            mapping_scope_id=args.mapping_scope_id,
-            job_kind=args.job_kind,
+    worker = MaterialAgentWorker(
+        database=database,
+        storage=MaterialStorageClient(settings),
+        worker_id=args.worker_id or f"material-agent-worker-{os.getpid()}",
+        report_id=args.report_id,
+        mapping_scope_id=args.mapping_scope_id,
+        job_kind=args.job_kind,
+    )
+    if args.drain:
+        handled = await worker.drain(
+            max_jobs=args.max_jobs,
+            max_concurrency=args.max_concurrency,
         )
-        if args.drain:
-            handled = await worker.drain(
-                max_jobs=args.max_jobs,
-                max_concurrency=args.max_concurrency,
-            )
-            print(f"已排空 {handled} 个轻量版 Agent 队列节点。")
-            return
-        await worker.run_forever(stop_event=stop)
-    finally:
-        await pool.close()
+        print(f"已排空 {handled} 个轻量版 Agent 队列节点。")
+        return
+    await worker.run_forever(stop_event=stop)
 
 
 if __name__ == "__main__":

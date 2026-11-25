@@ -2,7 +2,6 @@
 # ABOUTME: 状态快照中的未知结构不得被 API 或持久化层静默丢弃。
 from __future__ import annotations
 
-from uuid import uuid4
 
 import pytest
 from pydantic import ValidationError
@@ -65,17 +64,13 @@ def test_stored_report_state_validates_structured_input_freshness() -> None:
         )
 
 
-class _StateReader:
-    async def fetchrow(self, *_args):
-        return {
-            "report_id": uuid4(),
-            "state": {**_state(), "unknown": "数据库脏字段"},
-            "state_seq": 1,
-            "contract_version": "contract-version",
-        }
+async def test_database_read_parses_stored_report_state(database, workbench) -> None:
+    from sqlite_test_support import create_report, write_sql
+    from sustainability_desk.persistence.reports import ReportProfileMismatchError
 
-
-async def test_database_read_parses_stored_report_state() -> None:
-    with pytest.raises(ValidationError):
-        await reports.get_state(_StateReader(), uuid4(), uuid4())
-
+    owner = workbench[1].account_id
+    report = await create_report(database, owner)
+    assert (await reports.get_state(database, owner, report.id)).state["version"] == 4
+    await write_sql(database, "UPDATE report_states SET state = ? WHERE report_id = ?", {"version": 3}, report.id)
+    with pytest.raises(ReportProfileMismatchError):
+        await reports.get_state(database, owner, report.id)

@@ -140,7 +140,7 @@ export function AppTopBar({ showReportContext = true }: { showReportContext?: bo
   const currentReport = reports?.find((report) => report.id === activeReportId) ?? null;
 
   // 顶栏账户标识用登录身份的邮箱（组织名称是选填项）。
-  const accountIdentifier = account?.account.email ?? "";
+  const accountIdentifier = account ? t.common.localAccount : "";
 
 
   return (
@@ -209,13 +209,8 @@ export function AppTopBar({ showReportContext = true }: { showReportContext?: bo
         {account ? (
           <div style={{ padding: "8px 10px", borderBottom: "1px solid var(--border)", marginBottom: 4 }}>
             <p style={{ margin: 0, fontSize: "var(--text-label-size)", color: "var(--foreground)" }}>
-              {account.account.organization_name ?? account.account.email}
+              {account.account.organization_name ?? t.common.localAccount}
             </p>
-            {account.account.organization_name && account.account.email ? (
-              <p style={{ margin: "4px 0 0", fontSize: "var(--text-supporting-size)", color: "var(--muted-foreground)" }}>
-                {account.account.email}
-              </p>
-            ) : null}
           </div>
         ) : null}
         {/* 界面语言是用户偏好，与账户身份同属本菜单；报告内容语言由知识包决定，不在此切换。 */}

@@ -30,10 +30,10 @@ async def queue_db(tmp_path: Path) -> Path:
 
     def initialize(connection: sqlite3.Connection) -> None:
         connection.execute(
-            "CREATE TABLE reports (id TEXT PRIMARY KEY, account_id TEXT, UNIQUE (id, account_id))"
+            "CREATE TABLE reports (id TEXT PRIMARY KEY, account_id TEXT, status TEXT NOT NULL DEFAULT 'active', UNIQUE (id, account_id))"
         )
         connection.executemany(
-            "INSERT INTO reports VALUES (?, ?)",
+            "INSERT INTO reports (id, account_id) VALUES (?, ?)",
             [(str(_REPORT), str(_ACCOUNT)), (str(_OTHER_REPORT), str(_OTHER_ACCOUNT))],
         )
         queue.create_worker_queue_schema(connection)

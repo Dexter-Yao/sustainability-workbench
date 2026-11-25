@@ -1,11 +1,12 @@
-# ABOUTME: 产品观测写入边界测试——未知枚举静默丢弃、写入失败不冒泡、payload 不含用户数据。
-# ABOUTME: 观测不得改变产品行为，这三条是本模块的全部契约。
+# ABOUTME(en): Tests persisted telemetry payloads and failures at the product write boundary.
 from __future__ import annotations
 
+import sqlite3
 from uuid import uuid4
 
 import pytest
 
+from sqlite_test_support import create_report, read_rows
 from sustainability_desk.persistence.product_telemetry import (
     is_known_error_kind,
     is_known_screen,
@@ -15,65 +16,43 @@ from sustainability_desk.persistence.product_telemetry import (
 )
 
 
-class _RecordingPool:
-    def __init__(self, *, fail: bool = False) -> None:
-        self.calls: list[tuple[str, object, object]] = []
-        self._fail = fail
-
-    async def execute(self, sql: str, *args: object) -> None:
-        if self._fail:
-            raise RuntimeError("数据库不可用")
-        self.calls.append((sql, args[0], args[1] if len(args) > 1 else None))
+@pytest.fixture
+async def report_id(database, workbench):
+    return (await create_report(database, workbench[1].account_id)).id
 
 
-@pytest.mark.asyncio
-async def test_page_reached_writes_only_screen_id():
-    pool = _RecordingPool()
-    report_id = uuid4()
-    await record_page_reached(pool, report_id, "topic-questions")
-    assert len(pool.calls) == 1
-    sql, rid, payload = pool.calls[0]
-    assert "page_reached" in sql and rid == report_id
-    assert payload == {"screenId": "topic-questions"}
+async def test_telemetry_persists_only_screen_id_error_kind_and_issue_codes(database, report_id):
+    await record_page_reached(database, report_id, "topic-questions")
+    await record_page_error(database, report_id, "report-document", "chunk_load_error")
+    await record_export_blocked(database, report_id, ("missing_metric", "empty_block"))
+
+    events = await read_rows(
+        database, 'SELECT event_type, payload AS "payload [JSON_TEXT]" FROM report_events WHERE report_id = ? AND event_type IN '
+        "('page_reached', 'page_error', 'workbench_export_blocked') ORDER BY id", report_id,
+    )
+    assert [(row["event_type"], row["payload"]) for row in events] == [
+        ("page_reached", {"screenId": "topic-questions"}),
+        ("page_error", {"screenId": "report-document", "kind": "chunk_load_error"}),
+        ("workbench_export_blocked", {"issueCodes": ["missing_metric", "empty_block"], "issueCount": 2}),
+    ]
 
 
-@pytest.mark.asyncio
-async def test_unknown_screen_is_dropped_not_raised():
-    """浏览器不能自定义事件语义；未知值静默丢弃，不写库也不报错。"""
-    pool = _RecordingPool()
-    await record_page_reached(pool, uuid4(), "attacker-supplied")
-    await record_page_error(pool, uuid4(), "report-document", "made-up-kind")
-    assert pool.calls == []
+async def test_unknown_values_are_dropped_without_failure(database, report_id):
+    await record_page_reached(database, report_id, "unrecognized-screen")
+    await record_page_error(database, report_id, "report-document", "unrecognized-error")
+    events = await read_rows(database, "SELECT id FROM report_events WHERE event_type IN ('page_reached', 'page_error')")
+    assert events == []
 
 
-@pytest.mark.asyncio
-async def test_page_error_payload_excludes_message_and_stack():
-    pool = _RecordingPool()
-    await record_page_error(pool, uuid4(), "report-document", "chunk_load_error")
-    _sql, _rid, payload = pool.calls[0]
-    assert payload == {"screenId": "report-document", "kind": "chunk_load_error"}
-    assert "message" not in payload and "stack" not in payload
-
-
-@pytest.mark.asyncio
-async def test_export_blocked_records_codes_only():
-    """issue message 含报告正文片段，只有稳定 code 可以落库。"""
-    pool = _RecordingPool()
-    await record_export_blocked(pool, uuid4(), ("missing_metric", "empty_block"))
-    _sql, _rid, payload = pool.calls[0]
-    assert payload == {
-        "issueCodes": ["missing_metric", "empty_block"],
-        "issueCount": 2,
-    }
-
-
-@pytest.mark.asyncio
 async def test_write_failure_never_propagates():
-    """观测失败不得让用户的导出或页面加载失败。"""
-    pool = _RecordingPool(fail=True)
-    await record_page_reached(pool, uuid4(), "report-document")
-    await record_page_error(pool, uuid4(), "report-document", "runtime_error")
-    await record_export_blocked(pool, uuid4(), ("x",))
+    class UnavailableDatabase:
+        async def write(self, _operation):
+            raise sqlite3.OperationalError("unable to open database file")
+
+    database = UnavailableDatabase()
+    await record_page_reached(database, uuid4(), "report-document")
+    await record_page_error(database, uuid4(), "report-document", "runtime_error")
+    await record_export_blocked(database, uuid4(), ("missing_metric",))
 
 
 def test_enumerations_are_closed():

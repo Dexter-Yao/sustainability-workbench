@@ -19,7 +19,7 @@ if TYPE_CHECKING:
         ReportGenerationRunRecord,
     )
 
-import asyncpg
+import sqlite3
 from fastapi import UploadFile
 
 from sustainability_desk.contract.report_preparation import project_report_preparation
@@ -60,11 +60,13 @@ from sustainability_desk.material.intake.models import (
 )
 from sustainability_desk.material.intake.parsers import MaterialParseError
 from sustainability_desk.material.intake.storage import (
+    MaterialObjectExistsError,
     MaterialStorageClient,
     MaterialStorageError,
 )
 from sustainability_desk.persistence import material_intake as material_dal
 from sustainability_desk.persistence import reports as reports_dal
+from sustainability_desk.persistence.sqlite_db import SQLiteDatabase
 from sustainability_desk.persistence.settings import persistence_settings
 
 REPORT_FILE_MAX_COUNT = 30
@@ -110,11 +112,7 @@ REPORT_FILE_REPORT_AREA_TAGS = (
 
 logger = logging.getLogger("sustainability_desk.material_workspace")
 
-# 上传失败原因是用户可见的处理结论（design.md §7.3），与 next_action 同属面向用户的文案。
-# 它曾写入 `str(error)`，把存储层与数据库的原始文本经 200 投影的 error_message /
-# parse_failure_reason 送到界面：Supabase Storage 的错误体含 `{account_id}/{workspace_id}/
-# {source_id}.pdf` 这样的三段内部 UUID 对象路径，asyncpg 的错误则含表名与唯一约束名。
-# 故障细节只进日志；用户看到的是按故障类型派生的稳定结论。
+# Storage paths and database errors go to runtime logs. The upload UI receives this stable outcome.
 _STORAGE_FAILURE_REASON = "文件未能可靠保存"
 
 
@@ -241,7 +239,7 @@ class MaterialWorkspaceService:
     def __init__(
         self,
         *,
-        pool: asyncpg.Pool,
+        database: SQLiteDatabase,
         account_id: UUID,
         report_id: UUID,
         report_contract_version: str,
@@ -249,7 +247,7 @@ class MaterialWorkspaceService:
         required_quantitative_metric_keys: frozenset[str] | None = None,
         storage: MaterialStorageClient | None = None,
     ) -> None:
-        self.pool = pool
+        self.database = database
         self.account_id = account_id
         self.report_id = report_id
         self.report_contract_version = report_contract_version
@@ -270,7 +268,7 @@ class MaterialWorkspaceService:
     async def _workspace(self):
         try:
             return await material_dal.get_or_create_workspace(
-                self.pool,
+                self.database,
                 account_id=self.account_id,
                 report_id=self.report_id,
                 adapter_id=self.workspace_adapter_id,
@@ -292,7 +290,7 @@ class MaterialWorkspaceService:
         )
 
         await enqueue_file_agent_for_binding(
-            self.pool,
+            self.database,
             account_id=self.account_id,
             report_id=self.report_id,
             workspace_id=workspace_id,
@@ -312,7 +310,7 @@ class MaterialWorkspaceService:
         )
 
         await enqueue_image_agent_for_binding(
-            self.pool,
+            self.database,
             account_id=self.account_id,
             report_id=self.report_id,
             workspace_id=workspace_id,
@@ -327,7 +325,7 @@ class MaterialWorkspaceService:
         )
 
         await synchronize_mapping_runs(
-            self.pool,
+            self.database,
             account_id=self.account_id,
             report_id=self.report_id,
         )
@@ -335,62 +333,43 @@ class MaterialWorkspaceService:
     async def _typed_snapshot(self) -> MaterialSnapshot:
         workspace = await self._workspace()
         try:
-            async with self.pool.acquire() as connection:
-                async with connection.transaction(
-                    isolation="repeatable_read", readonly=True
-                ):
-                    return await material_dal.get_snapshot(
-                        connection,
-                        account_id=self.account_id,
-                        workspace_id=workspace.id,
-                    )
+            return await self.database.read(lambda connection: material_dal.get_snapshot(
+                connection, account_id=self.account_id, workspace_id=workspace.id,
+            ))
         except material_dal.MaterialOwnershipError as error:
             raise MaterialNotFoundError("报告资料工作区不存在") from error
 
+    async def _workspace_and_report(self, workspace_id: UUID) -> tuple[MaterialSnapshot, reports_dal.LockedLightweightReportState]:
+        def read(connection: sqlite3.Connection) -> tuple[MaterialSnapshot, reports_dal.LockedLightweightReportState]:
+            return (
+                material_dal.get_snapshot(connection, account_id=self.account_id, workspace_id=workspace_id),
+                reports_dal.read_lightweight_v4_state(connection, self.account_id, self.report_id),
+            )
+
+        return await self.database.read(read)
+
     async def get_snapshot(self) -> dict:
         workspace = await self._workspace()
-        async with self.pool.acquire() as connection:
-            async with connection.transaction(
-                isolation="repeatable_read", readonly=True
-            ):
-                snapshot = await material_dal.get_snapshot(
-                    connection,
-                    account_id=self.account_id,
-                    workspace_id=workspace.id,
-                )
-                report = await reports_dal.get_state(
-                    connection, self.account_id, self.report_id
-                )
+        snapshot, report = await self._workspace_and_report(workspace.id)
         return self._project_snapshot(
             snapshot,
-            report.state,
+            report.state.model_dump(mode="json", by_alias=True),
             report_state_seq=report.state_seq,
         )
 
     async def get_existing_scope_summaries(self) -> list[dict]:
         """只读投影现有工作区摘要；报告尚未建立工作区时返回空列表。"""
         workspace = await material_dal.get_workspace_by_report(
-            self.pool,
+            self.database,
             account_id=self.account_id,
             report_id=self.report_id,
         )
         if workspace is None:
             return []
-        async with self.pool.acquire() as connection:
-            async with connection.transaction(
-                isolation="repeatable_read", readonly=True
-            ):
-                snapshot = await material_dal.get_snapshot(
-                    connection,
-                    account_id=self.account_id,
-                    workspace_id=workspace.id,
-                )
-                report = await reports_dal.get_state(
-                    connection, self.account_id, self.report_id
-                )
+        snapshot, report = await self._workspace_and_report(workspace.id)
         return self._project_snapshot(
             snapshot,
-            report.state,
+            report.state.model_dump(mode="json", by_alias=True),
             report_state_seq=report.state_seq,
         )["scope_summaries"]
 
@@ -528,7 +507,7 @@ class MaterialWorkspaceService:
 
         workspace = await self._workspace()
         sources = await material_dal.list_report_file_declarations(
-            self.pool,
+            self.database,
             account_id=self.account_id,
             workspace_id=workspace.id,
         )
@@ -541,7 +520,7 @@ class MaterialWorkspaceService:
         current_runs = {
             item.binding_id: item
             for item in await list_current_file_agent_runs(
-                self.pool,
+                self.database,
                 account_id=self.account_id,
                 report_id=self.report_id,
             )
@@ -557,7 +536,7 @@ class MaterialWorkspaceService:
         # 重新装配范围：相关 Dossier 若是快照成员却未路由到任何 scope，即其适用范围
         # 全部在本次报告之外。快照尚未形成（处理中）时不下结论。
         latest_snapshot = await latest_material_set_snapshot(
-            self.pool,
+            self.database,
             account_id=self.account_id,
             report_id=self.report_id,
         )
@@ -581,7 +560,7 @@ class MaterialWorkspaceService:
         current_image_runs = {
             item.binding_id: item
             for item in await list_current_image_agent_runs(
-                self.pool,
+                self.database,
                 account_id=self.account_id,
                 report_id=self.report_id,
             )
@@ -589,7 +568,7 @@ class MaterialWorkspaceService:
         layout_assets_by_source = {
             record.material_source_id: record
             for record in await layout_asset_dal.list_layout_assets_for_report(
-                self.pool,
+                self.database,
                 self.report_id,
             )
         }
@@ -774,7 +753,7 @@ class MaterialWorkspaceService:
         """返回轻量版四类并行输入与最低生成资格的唯一公共投影。"""
 
         report = await reports_dal.get_lightweight_v4_snapshot(
-            self.pool,
+            self.database,
             self.account_id,
             self.report_id,
         )
@@ -789,17 +768,17 @@ class MaterialWorkspaceService:
         )
 
         pipeline_status = await material_pipeline_status(
-            self.pool,
+            self.database,
             account_id=self.account_id,
             report_id=self.report_id,
         )
         latest_snapshot = await latest_material_set_snapshot(
-            self.pool,
+            self.database,
             account_id=self.account_id,
             report_id=self.report_id,
         )
         latest_success = await latest_successful_generation(
-            self.pool,
+            self.database,
             account_id=self.account_id,
             report_id=self.report_id,
         )
@@ -902,7 +881,7 @@ class MaterialWorkspaceService:
             *(consume() for _ in range(min(material_ingress_max_concurrency(), len(files))))
         )
         await material_dal.record_ingress_decisions(
-            self.pool,
+            self.database,
             account_id=self.account_id,
             workspace_id=workspace.id,
             decisions=tuple(receipts),
@@ -939,7 +918,7 @@ class MaterialWorkspaceService:
         )
         try:
             source, binding, reused = await material_dal.reserve_report_file_upload(
-                self.pool,
+                self.database,
                 account_id=self.account_id,
                 workspace_id=workspace_id,
                 source_label=validated.filename,
@@ -972,7 +951,7 @@ class MaterialWorkspaceService:
                 status="rejected",
                 reason_code="binding_removed",
             )
-        if reused:
+        if reused and source.status != "uploading":
             return self._ingress_decision(
                 batch_id=batch_id,
                 filename=filename,
@@ -981,8 +960,15 @@ class MaterialWorkspaceService:
                 source_id=source.id,
                 sha256=source.sha256,
             )
+        object_path = source.object_path if reused else object_path
         try:
-            await self._storage_client().upload(object_path, data, validated.media_type)
+            try:
+                await self._storage_client().upload(object_path, data, validated.media_type)
+            except MaterialObjectExistsError:
+                existing = await self._storage_client().download(object_path, max_bytes=validated.size_bytes + 1)
+                if sha256(existing).hexdigest() != source.sha256:
+                    raise MaterialStorageError("本机原件内容与上传记录不一致")
+
             decision = self._ingress_decision(
                 batch_id=batch_id,
                 filename=filename,
@@ -991,13 +977,18 @@ class MaterialWorkspaceService:
                 source_id=source.id,
                 sha256=source.sha256,
             )
-            await material_dal.finalize_source_upload(
-                self.pool,
+            published = await material_dal.finalize_source_upload(
+                self.database,
                 account_id=self.account_id,
                 workspace_id=workspace_id,
                 source_id=source.id,
                 ingress_decision=decision,
             )
+            if not published:
+                return self._ingress_decision(
+                    batch_id=batch_id, filename=filename, status="reused", reason_code="duplicate_reused",
+                    source_id=source.id, sha256=source.sha256,
+                )
             return decision
         except MaterialStorageError as error:
             _log_upload_failure(
@@ -1036,7 +1027,7 @@ class MaterialWorkspaceService:
         workspace = await self._workspace()
         try:
             records = await material_dal.list_report_file_declarations(
-                self.pool,
+                self.database,
                 account_id=self.account_id,
                 workspace_id=workspace.id,
             )
@@ -1066,7 +1057,7 @@ class MaterialWorkspaceService:
                 ),
             )
             await material_dal.update_report_file_declaration(
-                self.pool,
+                self.database,
                 account_id=self.account_id,
                 workspace_id=workspace.id,
                 binding_id=binding_id,
@@ -1144,7 +1135,7 @@ class MaterialWorkspaceService:
         workspace = await self._workspace()
         try:
             await material_dal.update_report_file_source_label(
-                self.pool,
+                self.database,
                 account_id=self.account_id,
                 workspace_id=workspace.id,
                 binding_id=binding_id,
@@ -1161,7 +1152,7 @@ class MaterialWorkspaceService:
             (
                 item
                 for item in await layout_asset_dal.list_layout_assets_for_report(
-                    self.pool,
+                    self.database,
                     self.report_id,
                 )
                 if item.asset_id == asset_id
@@ -1179,7 +1170,7 @@ class MaterialWorkspaceService:
 
         record = await self._owned_layout_asset(asset_id)
         source = await material_dal.get_source(
-            self.pool,
+            self.database,
             account_id=self.account_id,
             workspace_id=(await self._workspace()).id,
             source_id=record.material_source_id,
@@ -1206,7 +1197,7 @@ class MaterialWorkspaceService:
             raise MaterialRequestError("题注须为 1-50 字")
         await self._owned_layout_asset(asset_id)
         await layout_asset_dal.update_layout_asset_caption(
-            self.pool,
+            self.database,
             report_id=self.report_id,
             asset_id=asset_id,
             caption=normalized,
@@ -1232,7 +1223,7 @@ class MaterialWorkspaceService:
             raise MaterialRequestError("证书名称不能为空")
         await self._owned_layout_asset(asset_id)
         await layout_asset_dal.update_layout_asset_certificate_fact(
-            self.pool,
+            self.database,
             report_id=self.report_id,
             asset_id=asset_id,
             certificate_fact=certificate_fact,
@@ -1245,7 +1236,7 @@ class MaterialWorkspaceService:
         workspace = await self._workspace()
         try:
             await material_dal.remove_report_material_binding(
-                self.pool,
+                self.database,
                 account_id=self.account_id,
                 workspace_id=workspace.id,
                 binding_id=binding_id,
@@ -1262,7 +1253,7 @@ class MaterialWorkspaceService:
         workspace = await self._workspace()
         try:
             await material_dal.restore_report_material_binding(
-                self.pool,
+                self.database,
                 account_id=self.account_id,
                 workspace_id=workspace.id,
                 binding_id=binding_id,
@@ -1291,7 +1282,7 @@ class MaterialWorkspaceService:
 
         workspace = await self._workspace()
         sources = await material_dal.list_report_file_declarations(
-            self.pool,
+            self.database,
             account_id=self.account_id,
             workspace_id=workspace.id,
         )
@@ -1315,7 +1306,7 @@ class MaterialWorkspaceService:
                     binding_id=binding.binding_id,
                 )
         await material_dal.record_material_set_confirmation(
-            self.pool,
+            self.database,
             account_id=self.account_id,
             workspace_id=workspace.id,
             fingerprint=fingerprint,
@@ -1337,7 +1328,7 @@ class MaterialWorkspaceService:
         failure_stage = "storage" if stage == "storage" else "upload"
         try:
             await material_dal.fail_source_upload(
-                self.pool,
+                self.database,
                 account_id=self.account_id,
                 workspace_id=workspace_id,
                 source_id=source_id,
@@ -1405,7 +1396,7 @@ class MaterialWorkspaceService:
         )
         try:
             await material_dal.record_source_review_decision(
-                self.pool,
+                self.database,
                 account_id=self.account_id,
                 workspace_id=workspace.id,
                 decision=review_decision,
@@ -1432,7 +1423,7 @@ class MaterialWorkspaceService:
         两闸必须读同一侧事实，否则出现"生成得了却导不出"。
         """
         report = await reports_dal.get_state(
-            self.pool, self.account_id, self.report_id
+            self.database, self.account_id, self.report_id
         )
         if report.state_seq != base_report_state_seq:
             raise MaterialConflictError("报告已在别处更新，请刷新后重试")
@@ -1442,7 +1433,7 @@ class MaterialWorkspaceService:
         state["meta"] = meta
         try:
             await reports_dal.put_state(
-                self.pool,
+                self.database,
                 self.account_id,
                 self.report_id,
                 state,

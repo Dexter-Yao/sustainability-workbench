@@ -12,7 +12,6 @@ from sustainability_desk.accounts.service import (
     AccountContext,
     report_capabilities,
 )
-from sustainability_desk.ops.bootstrap_internal_accounts import load_registry
 from knowledge_package_fixtures import SSE_PACKAGE, SSE_REPORT_PROFILE_ID
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -67,22 +66,6 @@ def test_account_capabilities_expose_active_report_limit() -> None:
     capabilities = _context("local_single_user@1").capabilities()
     assert capabilities["active_report_limit"] == 20
     assert capabilities["can_create_report"]
-
-
-def test_test_account_registry_declares_automated_and_manual_internal_identities() -> None:
-    registry = load_registry(ROOT / "backend/data/test_accounts.yaml")
-    assert len(registry.accounts) == 2
-    internal, manual = registry.accounts
-    assert internal.email == "internal-automation@example.com"
-    assert internal.operator_permissions == (
-        "internal_audit_reviewer",
-    )
-    assert internal.role == "internal_automation"
-    assert internal.bootstrap_profile_id == "local_single_user@1"
-    assert (manual.email, manual.role, manual.bootstrap_profile_id) == (
-        "internal-manual@example.com", "internal_manual", "local_single_user@1"
-    )
-    assert manual.operator_permissions == ()
 
 
 def test_data_classification_is_declared_not_derived_from_entitlement() -> None:

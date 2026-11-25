@@ -49,7 +49,7 @@ vi.mock("next/navigation", () => ({
 
 // --- 边界一：auth-context / account-context 保持真实导出形状，useAuth/useAccount 返回已登录稳定值。 ---
 // authSession 与 authValue 默认在模块顶层固定引用；authMode.unstableSession 打开后 useAuth 每次渲染
-// 返回内容相同但引用全新的 session——模拟 supabase 高频认证事件(聚焦校验/TOKEN_REFRESHED)推送新
+// 返回内容相同但引用全新的 session——模拟 高频会话状态更新推送新
 // session 对象的生产形态,守护 app-context 不得以 session 引用为 effect 依赖(线上"一填就跳"根因)。
 const authMode = vi.hoisted(() => ({ unstableSession: false }));
 const authSession = { access_token: "test-token", user: { id: "user-1" } };
@@ -367,7 +367,7 @@ describe("评分页真实 Provider 树渲染回归", () => {
     expect((screen.getByLabelText("议题一 财务重要性") as HTMLInputElement).value).toBe("4.5");
   });
 
-  it("session 引用每次渲染变化(supabase 高频认证事件形态)不触发整树重载,填写不被打断", async () => {
+  it("session 引用每次渲染变化(高频会话更新)不触发整树重载,填写不被打断", async () => {
     authMode.unstableSession = true;
     try {
       render(

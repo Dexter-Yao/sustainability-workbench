@@ -1,7 +1,7 @@
-// ABOUTME: 报告与状态快照的服务端存取——JWT 走 Supabase 会话；快照载荷是 StoredReportStateV4，结构模板仍由前端合成。
+// ABOUTME: 报告与状态快照的服务端存取——使用本机启动会话；快照载荷是 StoredReportStateV4，结构模板仍由前端合成。
 // ABOUTME: putReportState 携带 base_seq 乐观锁；409 抛 StateConflictError 由调用方决定重载策略。
+import { localApiFetch } from "./local-session";
 import { parseErrorResponse } from "./api-error";
-import { API_BASE } from "./api";
 import {
   parseGenerationModelOptions,
   parsePutReportState,
@@ -12,7 +12,6 @@ import {
   parseStoredReportStateValue,
 } from "./contract-parser";
 import type { StoredReportStateV4 } from "./stored-report-state";
-import { accessToken } from "./supabase";
 import type {
   GenerationModelOptionsResponse,
   ReportProfileOption,
@@ -30,14 +29,8 @@ export class ReportNotFoundError extends Error {
   readonly code = "report_not_found";
 }
 
-async function authHeaders(): Promise<Record<string, string>> {
-  const token = await accessToken();
-  if (!token) throw new Error("未登录");
-  return { Authorization: `Bearer ${token}`, "Content-Type": "application/json" };
-}
-
 export async function listReports(): Promise<ReportSummary[]> {
-  const res = await fetch(`${API_BASE}/api/reports`, { headers: await authHeaders() });
+  const res = await localApiFetch("/api/reports");
   if (!res.ok) throw await parseErrorResponse(res, "报告列表加载失败");
   return parseReportList(await res.json()).reports;
 }
@@ -50,15 +43,15 @@ export const DEFAULT_CUSTOMER_REPORT_TYPE: ReportSummary["report_type"] = "light
 
 /** 建报可选的报告配置清单；省略 reportProfileId 时由服务端选默认项。 */
 export async function fetchReportProfileOptions(): Promise<ReportProfileOptionsResponse> {
-  const res = await fetch(`${API_BASE}/api/reports/profiles`, { headers: await authHeaders() });
+  const res = await localApiFetch("/api/reports/profiles");
   if (!res.ok) throw await parseErrorResponse(res, "报告类型清单加载失败");
   return parseReportProfileOptions(await res.json());
 }
 
 /** 当前环境可选的生成模型清单；只含凭据齐备者，默认项由服务端给出。 */
 export async function fetchGenerationModelOptions(): Promise<GenerationModelOptionsResponse> {
-  const res = await fetch(`${API_BASE}/api/reports/generation-models`, {
-    headers: await authHeaders(),
+  const res = await localApiFetch(`/api/reports/generation-models`, {
+    headers: { "Content-Type": "application/json" },
   });
   if (!res.ok) throw await parseErrorResponse(res, "生成模型清单加载失败");
   return parseGenerationModelOptions(await res.json());
@@ -69,9 +62,9 @@ export async function createReport(
   title?: string,
   reportProfileId?: string,
 ): Promise<ReportSummary> {
-  const res = await fetch(`${API_BASE}/api/reports`, {
+  const res = await localApiFetch(`/api/reports`, {
     method: "POST",
-    headers: await authHeaders(),
+    headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       report_type: reportType,
       ...(title ? { title } : {}),
@@ -83,17 +76,17 @@ export async function createReport(
 }
 
 export async function archiveReport(id: string): Promise<void> {
-  const res = await fetch(`${API_BASE}/api/reports/${id}`, {
+  const res = await localApiFetch(`/api/reports/${id}`, {
     method: "DELETE",
-    headers: await authHeaders(),
+    headers: { "Content-Type": "application/json" },
   });
   if (!res.ok && res.status !== 204) throw await parseErrorResponse(res, "归档报告失败");
 }
 
 export async function getReportState(id: string): Promise<ServerReportState> {
-  const res = await fetch(
-    `${API_BASE}/api/reports/${encodeURIComponent(id)}/state`,
-    { headers: await authHeaders() },
+  const res = await localApiFetch(
+    `/api/reports/${encodeURIComponent(id)}/state`,
+    {},
   );
   if (res.status === 404) throw new ReportNotFoundError("报告不存在或已归档");
   if (!res.ok) throw await parseErrorResponse(res, "报告状态加载失败");
@@ -106,9 +99,9 @@ export async function putReportState(
   baseSeq: number,
 ): Promise<number> {
   const parsedState = parseStoredReportStateValue(state);
-  const res = await fetch(`${API_BASE}/api/reports/${encodeURIComponent(id)}/state`, {
+  const res = await localApiFetch(`/api/reports/${encodeURIComponent(id)}/state`, {
     method: "PUT",
-    headers: await authHeaders(),
+    headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ state: parsedState, base_seq: baseSeq }),
   });
   if (res.status === 409) throw new StateConflictError("状态快照已在别处更新");

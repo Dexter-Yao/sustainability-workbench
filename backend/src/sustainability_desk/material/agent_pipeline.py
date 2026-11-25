@@ -11,7 +11,7 @@ import json
 from typing import Literal
 from uuid import UUID, uuid4
 
-import asyncpg
+import sqlite3
 
 from sustainability_desk.contract.contract_version import contract_version
 from sustainability_desk.contract.compiled_definition import (
@@ -23,7 +23,6 @@ from sustainability_desk.contract.stored_report_state import StoredReportStateV4
 from sustainability_desk.accounts.service import (
     AccountEntitlementError,
     effective_report_scope,
-    get_account_context_for_account,
 )
 from sustainability_desk.llm.model_registry import resolve_default_model_id
 from sustainability_desk.llm.prompt_profiles import load_prompt_profile
@@ -82,6 +81,9 @@ from sustainability_desk.material.mapping.snapshot import (
     build_material_set_snapshot,
     member_from_dossier,
 )
+from sustainability_desk.persistence.sqlite_db import SQLiteDatabase
+from sustainability_desk.persistence.sqlite_accounts import read_account_context
+
 from sustainability_desk.persistence import layout_evidence_assets as layout_asset_dal
 from sustainability_desk.persistence import material_agent_pipeline as pipeline_dal
 from sustainability_desk.persistence import material_intake as material_dal
@@ -168,7 +170,7 @@ def _report_identity(
 
 
 async def enqueue_file_agent_for_binding(
-    pool: asyncpg.Pool,
+    database: SQLiteDatabase,
     *,
     account_id: UUID,
     report_id: UUID,
@@ -178,7 +180,7 @@ async def enqueue_file_agent_for_binding(
     """为当前 active 语义资料创建或复用 File Agent Run。"""
 
     records = await material_dal.list_report_file_declarations(
-        pool,
+        database,
         account_id=account_id,
         workspace_id=workspace_id,
     )
@@ -197,8 +199,8 @@ async def enqueue_file_agent_for_binding(
     source, binding, declaration_revision = selected
     if binding.status != "active" or declaration_revision.role != "semantic_material":
         return None
-    account_context = await get_account_context_for_account(pool, account_id)
-    report_summary = await reports_dal.get_report_summary(pool, account_id, report_id)
+    account_context = await read_account_context(database, account_id)
+    report_summary = await reports_dal.get_report_summary(database, account_id, report_id)
     execution_scope = effective_report_scope(
         account_context,
         created_under_profile_id=report_summary.created_under_profile_id,
@@ -209,7 +211,7 @@ async def enqueue_file_agent_for_binding(
             "当前报告未开通资料 Agent"
         )
     report = await reports_dal.get_lightweight_v4_snapshot(
-        pool,
+        database,
         account_id,
         report_id,
     )
@@ -251,13 +253,13 @@ async def enqueue_file_agent_for_binding(
         }
     )
     await pipeline_dal.supersede_file_agent_runs(
-        pool,
+        database,
         report_id=report_id,
         binding_id=binding_id,
         except_input_fingerprint=input_fingerprint,
     )
     return await pipeline_dal.enqueue_file_agent_run(
-        pool,
+        database,
         run_id=uuid4(),
         account_id=account_id,
         report_id=report_id,
@@ -272,7 +274,7 @@ async def enqueue_file_agent_for_binding(
 
 
 async def enqueue_image_agent_for_binding(
-    pool: asyncpg.Pool,
+    database: SQLiteDatabase,
     *,
     account_id: UUID,
     report_id: UUID,
@@ -282,7 +284,7 @@ async def enqueue_image_agent_for_binding(
     """为当前 active 排版素材创建或复用 Image Agent Run。"""
 
     records = await material_dal.list_report_file_declarations(
-        pool,
+        database,
         account_id=account_id,
         workspace_id=workspace_id,
     )
@@ -301,8 +303,8 @@ async def enqueue_image_agent_for_binding(
     source, binding, declaration_revision = selected
     if binding.status != "active" or declaration_revision.role != "layout_asset":
         return None
-    account_context = await get_account_context_for_account(pool, account_id)
-    report_summary = await reports_dal.get_report_summary(pool, account_id, report_id)
+    account_context = await read_account_context(database, account_id)
+    report_summary = await reports_dal.get_report_summary(database, account_id, report_id)
     execution_scope = effective_report_scope(
         account_context,
         created_under_profile_id=report_summary.created_under_profile_id,
@@ -313,7 +315,7 @@ async def enqueue_image_agent_for_binding(
             "当前报告未开通资料 Agent"
         )
     report = await reports_dal.get_lightweight_v4_snapshot(
-        pool,
+        database,
         account_id,
         report_id,
     )
@@ -360,13 +362,13 @@ async def enqueue_image_agent_for_binding(
         }
     )
     await pipeline_dal.supersede_image_agent_runs(
-        pool,
+        database,
         report_id=report_id,
         binding_id=binding_id,
         except_input_fingerprint=input_fingerprint,
     )
     return await pipeline_dal.enqueue_image_agent_run(
-        pool,
+        database,
         run_id=uuid4(),
         account_id=account_id,
         report_id=report_id,
@@ -430,7 +432,7 @@ def _failed_file_result(
 
 
 async def process_one_file_agent_run(
-    pool: asyncpg.Pool,
+    database: SQLiteDatabase,
     *,
     storage: MaterialStorageClient,
     worker_id: str,
@@ -439,7 +441,7 @@ async def process_one_file_agent_run(
     """领取并执行一个 File Agent 节点；失败也保存 typed receipt。"""
 
     lease = await pipeline_dal.claim_file_agent_run(
-        pool,
+        database,
         worker_id=worker_id,
         report_id=report_id,
     )
@@ -449,14 +451,14 @@ async def process_one_file_agent_run(
     file_stage = None
     try:
         execution_scope = await _assert_pipeline_scope(
-            pool,
+            database,
             account_id=lease.account_id,
             report_id=lease.report_id,
             required_capability="material_agent",
             topic_tags=lease.context.declaration.topic_tags,
         )
         source = await material_dal.get_source(
-            pool,
+            database,
             account_id=lease.account_id,
             workspace_id=lease.workspace_id,
             source_id=lease.context.source_revision.source_id,
@@ -510,7 +512,7 @@ async def process_one_file_agent_run(
                     attempt=lease.attempt,
                 )
         await _assert_pipeline_scope(
-            pool,
+            database,
             account_id=lease.account_id,
             report_id=lease.report_id,
             required_capability="material_agent",
@@ -524,7 +526,7 @@ async def process_one_file_agent_run(
         )
         retryable_failure = is_retryable_worker_error(error)
     await pipeline_dal.finish_file_agent_run(
-        pool,
+        database,
         run_id=lease.run_id,
         lease_token=lease.lease_token,
         result=result,
@@ -532,7 +534,7 @@ async def process_one_file_agent_run(
     )
     if (
         await pipeline_dal.unfinished_file_agent_work(
-            pool,
+            database,
             account_id=lease.account_id,
             report_id=lease.report_id,
         )
@@ -550,7 +552,7 @@ async def process_one_file_agent_run(
             parent=file_stage,
         ):
             await synchronize_mapping_runs(
-                pool,
+                database,
                 account_id=lease.account_id,
                 report_id=lease.report_id,
             )
@@ -565,7 +567,7 @@ def _image_agent_scope_alias_map(context: ImageAgentContext) -> dict[str, str]:
 
 
 async def process_one_image_agent_run(
-    pool: asyncpg.Pool,
+    database: SQLiteDatabase,
     *,
     storage: MaterialStorageClient,
     worker_id: str,
@@ -577,7 +579,7 @@ async def process_one_image_agent_run(
     """
 
     lease = await pipeline_dal.claim_image_agent_run(
-        pool,
+        database,
         worker_id=worker_id,
         report_id=report_id,
     )
@@ -586,14 +588,14 @@ async def process_one_image_agent_run(
     started_at = datetime.now(timezone.utc)
     try:
         execution_scope = await _assert_pipeline_scope(
-            pool,
+            database,
             account_id=lease.account_id,
             report_id=lease.report_id,
             required_capability="material_agent",
             topic_tags=lease.context.declaration.topic_tags,
         )
         source = await material_dal.get_source(
-            pool,
+            database,
             account_id=lease.account_id,
             workspace_id=lease.workspace_id,
             source_id=lease.source_id,
@@ -646,7 +648,7 @@ async def process_one_image_agent_run(
                     observation=observation,
                 )
         await _assert_pipeline_scope(
-            pool,
+            database,
             account_id=lease.account_id,
             report_id=lease.report_id,
             required_capability="material_agent",
@@ -667,7 +669,7 @@ async def process_one_image_agent_run(
             failure_code=type(error).__name__,
         )
         await pipeline_dal.finish_image_agent_run(
-            pool,
+            database,
             run_id=lease.run_id,
             lease_token=lease.lease_token,
             status="failed",
@@ -684,8 +686,9 @@ async def process_one_image_agent_run(
         started_at=started_at,
         dossier_fingerprint=dossier.dossier_fingerprint,
     )
-    async with pool.acquire() as connection, connection.transaction():
-        await pipeline_dal.finish_image_agent_run(
+
+    def commit(connection: sqlite3.Connection) -> None:
+        accepted = pipeline_dal.settle_image_agent_attempt(
             connection,
             run_id=lease.run_id,
             lease_token=lease.lease_token,
@@ -693,7 +696,9 @@ async def process_one_image_agent_run(
             output_payload=dossier.model_dump(mode="json"),
             receipt=receipt,
         )
-        await layout_asset_dal.promote_layout_asset(
+        if not accepted:
+            return
+        layout_asset_dal.promote_layout_asset_in_transaction(
             connection,
             report_id=lease.report_id,
             account_id=lease.account_id,
@@ -715,11 +720,13 @@ async def process_one_image_agent_run(
                 else None
             ),
         )
+
+    await database.write(commit)
     return True
 
 
 async def synchronize_mapping_runs(
-    pool: asyncpg.Pool,
+    database: SQLiteDatabase,
     *,
     account_id: UUID,
     report_id: UUID,
@@ -728,14 +735,14 @@ async def synchronize_mapping_runs(
 
     if (
         await pipeline_dal.unfinished_file_agent_work(
-            pool,
+            database,
             account_id=account_id,
             report_id=report_id,
         )
     ).total:
         return None
     workspace = await material_dal.get_workspace_by_report(
-        pool,
+        database,
         account_id=account_id,
         report_id=report_id,
     )
@@ -744,15 +751,15 @@ async def synchronize_mapping_runs(
             "报告没有活动资料工作区"
         )
     dossier_records = await pipeline_dal.list_current_dossiers(
-        pool,
+        database,
         account_id=account_id,
         report_id=report_id,
     )
     relevant_records = tuple(
         record for record in dossier_records if record.dossier.candidate_for_mapping
     )
-    account_context = await get_account_context_for_account(pool, account_id)
-    report_summary = await reports_dal.get_report_summary(pool, account_id, report_id)
+    account_context = await read_account_context(database, account_id)
+    report_summary = await reports_dal.get_report_summary(database, account_id, report_id)
     execution_scope = effective_report_scope(
         account_context,
         created_under_profile_id=report_summary.created_under_profile_id,
@@ -763,7 +770,7 @@ async def synchronize_mapping_runs(
             "当前报告未开通资料 Agent"
         )
     report_state = await reports_dal.get_lightweight_v4_snapshot(
-        pool,
+        database,
         account_id,
         report_id,
     )
@@ -804,7 +811,7 @@ async def synchronize_mapping_runs(
         mapping_plan=mapping_plan,
     )
     stored_snapshot = await pipeline_dal.store_material_set_snapshot(
-        pool,
+        database,
         account_id=account_id,
         workspace_id=workspace.id,
         snapshot=snapshot,
@@ -826,7 +833,7 @@ async def synchronize_mapping_runs(
             }
         )
         await pipeline_dal.enqueue_mapping_run(
-            pool,
+            database,
             run_id=uuid4(),
             account_id=account_id,
             report_id=report_id,
@@ -845,7 +852,7 @@ async def synchronize_mapping_runs(
 
 
 async def _current_mapping_task_assembly(
-    pool: asyncpg.Pool,
+    database: SQLiteDatabase,
     *,
     account_id: UUID,
     report_id: UUID,
@@ -853,13 +860,13 @@ async def _current_mapping_task_assembly(
     """重新读取当前 state 与报告权限，供 Mapping worker 在模型调用前后 fail-closed。"""
 
     execution_scope = await _assert_pipeline_scope(
-        pool,
+        database,
         account_id=account_id,
         report_id=report_id,
         required_capability="material_agent",
     )
     report_state = await reports_dal.get_lightweight_v4_snapshot(
-        pool,
+        database,
         account_id,
         report_id,
     )
@@ -871,7 +878,7 @@ async def _current_mapping_task_assembly(
 
 
 async def process_one_mapping_run(
-    pool: asyncpg.Pool,
+    database: SQLiteDatabase,
     *,
     storage: MaterialStorageClient,
     worker_id: str,
@@ -881,7 +888,7 @@ async def process_one_mapping_run(
     """领取并执行一个已冻结且非空的章节 Mapping。"""
 
     lease = await pipeline_dal.claim_mapping_run(
-        pool,
+        database,
         worker_id=worker_id,
         report_id=report_id,
         scope_id=scope_id,
@@ -890,7 +897,7 @@ async def process_one_mapping_run(
         return False
     try:
         execution_scope = await _assert_pipeline_scope(
-            pool,
+            database,
             account_id=lease.account_id,
             report_id=lease.report_id,
             required_capability="material_agent",
@@ -898,7 +905,7 @@ async def process_one_mapping_run(
         model_id = resolve_default_model_id()
     except Exception as error:  # noqa: BLE001 - Finalize the lease if preflight fails.
         await pipeline_dal.fail_mapping_run(
-            pool,
+            database,
             run_id=lease.run_id,
             lease_token=lease.lease_token,
             failure_code=type(error).__name__,
@@ -933,13 +940,13 @@ async def process_one_mapping_run(
                 scope=execution_scope.kind,
             ):
                 current_assembly = await _current_mapping_task_assembly(
-                    pool,
+                    database,
                     account_id=lease.account_id,
                     report_id=lease.report_id,
                 )
                 require_current_mapping_scope(current_assembly, lease.input.scope)
             records = await pipeline_dal.load_dossiers(
-                pool,
+                database,
                 account_id=lease.account_id,
                 report_id=lease.report_id,
                 dossier_ids=lease.input.dossier_ids,
@@ -962,13 +969,13 @@ async def process_one_mapping_run(
                     ).agent_instructions.mapping_agent,
                 ).run(deps)
         current_assembly = await _current_mapping_task_assembly(
-            pool,
+            database,
             account_id=lease.account_id,
             report_id=lease.report_id,
         )
         require_current_mapping_scope(current_assembly, lease.input.scope)
         await pipeline_dal.finish_mapping_run(
-            pool,
+            database,
             run_id=lease.run_id,
             lease_token=lease.lease_token,
             result=result,
@@ -981,7 +988,7 @@ async def process_one_mapping_run(
         )
     except Exception as error:  # noqa: BLE001 - worker 必须终结租约
         await pipeline_dal.fail_mapping_run(
-            pool,
+            database,
             run_id=lease.run_id,
             lease_token=lease.lease_token,
             failure_code=type(error).__name__,
@@ -996,7 +1003,7 @@ async def process_one_mapping_run(
 
 
 async def _assert_pipeline_scope(
-    pool: asyncpg.Pool,
+    database: SQLiteDatabase,
     *,
     account_id: UUID,
     report_id: UUID,
@@ -1005,8 +1012,8 @@ async def _assert_pipeline_scope(
 ):
     """在 worker 调用模型前重算授权；队列输入仅可审计，不持续授权。"""
 
-    context = await get_account_context_for_account(pool, account_id)
-    summary = await reports_dal.get_report_summary(pool, account_id, report_id)
+    context = await read_account_context(database, account_id)
+    summary = await reports_dal.get_report_summary(database, account_id, report_id)
     scope = effective_report_scope(
         context,
         created_under_profile_id=summary.created_under_profile_id,

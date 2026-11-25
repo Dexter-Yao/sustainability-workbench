@@ -20,7 +20,6 @@ whether I will merge it.
 ## Before you submit
 
 ```bash
-make supabase-up    # first — persistence tests skip silently without it and the suite lies
 make verify         # backend pytest + frontend test/lint/build
 ```
 

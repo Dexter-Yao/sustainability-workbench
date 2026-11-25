@@ -52,7 +52,6 @@ PATH_PREFIXES = [
     "backend/",
     "backend/src/sustainability_desk/",
     "docs/",
-    "docs/",
 ]
 
 #: 代码标识符的搜索范围。
@@ -62,7 +61,6 @@ CODE_PATHS = [
     "frontend/components/",
     "frontend/lib/",
     "frontend/e2e/",
-    "supabase/",
     "scripts/",
 ]
 
@@ -77,10 +75,6 @@ ABSENT_BY_DESIGN: dict[str, str] = {
     "list_files": "单文件 Agent 刻意不提供该工具（schema 文档 §File Agent v3 合同）",
     # 明确标注为未实现预留
     "sustainability_desk_ai": "design.md §5.6「AI 评审（预留）」，MVP 未实现",
-    # 外部工具的输出字段名，不是本仓代码标识符
-    "SERVICE_ROLE_KEY": "supabase status 的输出项名（SETUP.md 的 .env 对照表），非本仓标识符",
-    "JWT_SECRET": "同上",
-    "ANON_KEY": "同上",
 }
 
 #: 文档中出现、但**刻意已删除**的路径——文档正是要记录「它已不存在」这件事。

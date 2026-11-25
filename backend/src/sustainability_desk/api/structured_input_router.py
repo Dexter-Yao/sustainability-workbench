@@ -8,15 +8,15 @@ import asyncio
 from typing import Annotated
 from uuid import UUID
 
-import asyncpg
+from sustainability_desk.persistence.sqlite_db import SQLiteDatabase
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from fastapi.responses import JSONResponse, Response
 
 from sustainability_desk.contract.product_name import workbook_content_disposition
+from sustainability_desk.persistence.sqlite_accounts import read_account_context
 from sustainability_desk.accounts.service import (
     AccountEntitlementError,
     AccountNotFoundError,
-    get_account_context,
     effective_report_scope,
 )
 from sustainability_desk.api.auth import CurrentUser
@@ -38,7 +38,7 @@ from sustainability_desk.contract.report_profiles import (
     knowledge_package_for_profile,
 )
 from sustainability_desk.persistence import reports as reports_dal
-from sustainability_desk.persistence.db import get_pool
+from sustainability_desk.persistence.db import get_database
 from sustainability_desk.structured_input_service import (
     StructuredInputRequestError,
     StructuredInputService,
@@ -56,7 +56,7 @@ account_router = APIRouter(
     tags=["structured-inputs"],
 )
 
-Pool = Annotated[asyncpg.Pool, Depends(get_pool)]
+Database = Annotated[SQLiteDatabase, Depends(get_database)]
 XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 MAX_STRUCTURED_INPUT_BYTES = 20 * 1024 * 1024
 STRUCTURED_INPUT_409_RESPONSES = {
@@ -68,10 +68,10 @@ async def _service(
     *,
     report_id: UUID,
     user: CurrentUser,
-    pool: asyncpg.Pool,
+    database: SQLiteDatabase,
 ) -> StructuredInputService:
     try:
-        context = await get_account_context(pool, user.subject)
+        context = await read_account_context(database, user.account_id)
     except (AccountNotFoundError, AccountEntitlementError):
         raise HTTPException(
             status_code=403,
@@ -90,7 +90,7 @@ async def _service(
         )
     try:
         summary = await reports_dal.get_report_summary(
-            pool, context.account_id, report_id
+            database, context.account_id, report_id
         )
     except reports_dal.ReportNotFoundError:
         raise HTTPException(
@@ -98,7 +98,7 @@ async def _service(
             detail={"code": "report_not_found", "message": "报告不存在。"},
         ) from None
     return StructuredInputService(
-        pool=pool,
+        database=database,
         account_id=context.account_id,
         report_id=report_id,
         execution_scope=effective_report_scope(
@@ -203,9 +203,9 @@ async def _read_limited_xlsx(file: UploadFile) -> bytes:
 async def get_assessment(
     report_id: UUID,
     user: CurrentUser,
-    pool: Pool,
+    database: Database,
 ) -> AssessmentInputResponse | JSONResponse:
-    service = await _service(report_id=report_id, user=user, pool=pool)
+    service = await _service(report_id=report_id, user=user, database=database)
     try:
         return await service.assessment()
     except Exception as error:  # noqa: BLE001 - 单一 typed HTTP 投影边界
@@ -219,9 +219,9 @@ async def get_assessment(
 async def get_assessment_template(
     report_id: UUID,
     user: CurrentUser,
-    pool: Pool,
+    database: Database,
 ) -> Response:
-    service = await _service(report_id=report_id, user=user, pool=pool)
+    service = await _service(report_id=report_id, user=user, database=database)
     try:
         content = await service.assessment_template()
     except Exception as error:  # noqa: BLE001 - 单一 typed HTTP 投影边界
@@ -245,9 +245,9 @@ async def put_assessment(
     report_id: UUID,
     request: PutAssessmentInputRequest,
     user: CurrentUser,
-    pool: Pool,
+    database: Database,
 ) -> StructuredInputMutationResponse | JSONResponse:
-    service = await _service(report_id=report_id, user=user, pool=pool)
+    service = await _service(report_id=report_id, user=user, database=database)
     try:
         return await service.put_assessment(request)
     except Exception as error:  # noqa: BLE001 - 单一 typed HTTP 投影边界
@@ -262,14 +262,14 @@ async def put_assessment(
 async def import_assessment(
     report_id: UUID,
     user: CurrentUser,
-    pool: Pool,
+    database: Database,
     file: UploadFile = File(...),
     expected_state_seq: int = Form(ge=1),
     financial_threshold: float = Form(),
     impact_threshold: float = Form(),
 ) -> StructuredInputMutationResponse | JSONResponse:
     content = await _read_limited_xlsx(file)
-    service = await _service(report_id=report_id, user=user, pool=pool)
+    service = await _service(report_id=report_id, user=user, database=database)
     try:
         return await service.import_assessment(
             content=content,
@@ -291,9 +291,9 @@ async def import_assessment(
 async def get_quantitative_metrics(
     report_id: UUID,
     user: CurrentUser,
-    pool: Pool,
+    database: Database,
 ) -> QuantitativeMetricsResponse | JSONResponse:
-    service = await _service(report_id=report_id, user=user, pool=pool)
+    service = await _service(report_id=report_id, user=user, database=database)
     try:
         return await service.quantitative_metrics()
     except Exception as error:  # noqa: BLE001 - 单一 typed HTTP 投影边界
@@ -307,9 +307,9 @@ async def get_quantitative_metrics(
 async def get_quantitative_template(
     report_id: UUID,
     user: CurrentUser,
-    pool: Pool,
+    database: Database,
 ) -> Response:
-    service = await _service(report_id=report_id, user=user, pool=pool)
+    service = await _service(report_id=report_id, user=user, database=database)
     try:
         content = await service.quantitative_template()
     except Exception as error:  # noqa: BLE001 - 单一 typed HTTP 投影边界
@@ -333,9 +333,9 @@ async def put_quantitative_metrics(
     report_id: UUID,
     request: PutQuantitativeMetricsRequest,
     user: CurrentUser,
-    pool: Pool,
+    database: Database,
 ) -> StructuredInputMutationResponse | JSONResponse:
-    service = await _service(report_id=report_id, user=user, pool=pool)
+    service = await _service(report_id=report_id, user=user, database=database)
     try:
         return await service.put_quantitative_metrics(request)
     except Exception as error:  # noqa: BLE001 - 单一 typed HTTP 投影边界
@@ -350,12 +350,12 @@ async def put_quantitative_metrics(
 async def import_quantitative_metrics(
     report_id: UUID,
     user: CurrentUser,
-    pool: Pool,
+    database: Database,
     file: UploadFile = File(...),
     expected_state_seq: int = Form(ge=1),
 ) -> StructuredInputMutationResponse | JSONResponse:
     content = await _read_limited_xlsx(file)
-    service = await _service(report_id=report_id, user=user, pool=pool)
+    service = await _service(report_id=report_id, user=user, database=database)
     try:
         return await service.import_quantitative_metrics(
             content=content,
@@ -372,9 +372,9 @@ async def import_quantitative_metrics(
 async def get_unified_workbook_template(
     report_id: UUID,
     user: CurrentUser,
-    pool: Pool,
+    database: Database,
 ) -> Response:
-    service = await _service(report_id=report_id, user=user, pool=pool)
+    service = await _service(report_id=report_id, user=user, database=database)
     try:
         content = await service.unified_workbook_template()
     except Exception as error:  # noqa: BLE001 - 单一 typed HTTP 投影边界
@@ -397,14 +397,14 @@ async def get_unified_workbook_template(
 async def import_unified_workbook(
     report_id: UUID,
     user: CurrentUser,
-    pool: Pool,
+    database: Database,
     file: UploadFile = File(...),
     expected_state_seq: int = Form(ge=1),
     financial_threshold: float | None = Form(default=None),
     impact_threshold: float | None = Form(default=None),
 ) -> StructuredInputMutationResponse | JSONResponse:
     content = await _read_limited_xlsx(file)
-    service = await _service(report_id=report_id, user=user, pool=pool)
+    service = await _service(report_id=report_id, user=user, database=database)
     threshold = (
         MaterialityThreshold(
             financial=financial_threshold,
@@ -430,9 +430,9 @@ async def import_unified_workbook(
 async def get_report_basics_template(
     report_id: UUID,
     user: CurrentUser,
-    pool: Pool,
+    database: Database,
 ) -> Response:
-    service = await _service(report_id=report_id, user=user, pool=pool)
+    service = await _service(report_id=report_id, user=user, database=database)
     try:
         content = await service.report_basics_template()
     except Exception as error:  # noqa: BLE001 - 单一 typed HTTP 投影边界
@@ -455,12 +455,12 @@ async def get_report_basics_template(
 async def import_report_basics(
     report_id: UUID,
     user: CurrentUser,
-    pool: Pool,
+    database: Database,
     file: UploadFile = File(...),
     expected_state_seq: int = Form(ge=1),
 ) -> StructuredInputMutationResponse | JSONResponse:
     content = await _read_limited_xlsx(file)
-    service = await _service(report_id=report_id, user=user, pool=pool)
+    service = await _service(report_id=report_id, user=user, database=database)
     try:
         return await service.import_report_basics(
             content=content,
@@ -477,9 +477,9 @@ async def import_report_basics(
 async def get_topic_questions_template(
     report_id: UUID,
     user: CurrentUser,
-    pool: Pool,
+    database: Database,
 ) -> Response:
-    service = await _service(report_id=report_id, user=user, pool=pool)
+    service = await _service(report_id=report_id, user=user, database=database)
     try:
         content = await service.topic_questions_template()
     except Exception as error:  # noqa: BLE001 - 单一 typed HTTP 投影边界
@@ -497,12 +497,12 @@ async def get_topic_questions_template(
 @account_router.get("/unified-workbook/blank-template")
 async def get_unified_workbook_blank_template(
     user: CurrentUser,
-    pool: Pool,
+    database: Database,
 ) -> Response:
     """账户级空白统一填报工作簿：不绑定报告；导入时任选目标报告并按覆盖语义写入。"""
 
     try:
-        context = await get_account_context(pool, user.subject)
+        context = await read_account_context(database, user.account_id)
     except (AccountNotFoundError, AccountEntitlementError):
         raise HTTPException(
             status_code=403,
@@ -542,12 +542,12 @@ async def get_unified_workbook_blank_template(
 async def import_topic_questions(
     report_id: UUID,
     user: CurrentUser,
-    pool: Pool,
+    database: Database,
     file: UploadFile = File(...),
     expected_state_seq: int = Form(ge=1),
 ) -> StructuredInputMutationResponse | JSONResponse:
     content = await _read_limited_xlsx(file)
-    service = await _service(report_id=report_id, user=user, pool=pool)
+    service = await _service(report_id=report_id, user=user, database=database)
     try:
         return await service.import_topic_questions(
             content=content,

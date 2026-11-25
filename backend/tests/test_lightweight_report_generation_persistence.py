@@ -1,559 +1,143 @@
-# ABOUTME: 轻量版报告级生成的幂等、就绪门槛、原子提交与交付物查询测试。
-# ABOUTME: 使用 fake asyncpg 固定事务与 SQL 合同，不以 mock 替代领域结果校验。
+# ABOUTME(en): Runs the production generation API, worker, diagnostic gate and Word renderer on SQLite.
+# ABOUTME(en): Report inputs come from the synthetic fixture and model results are supplied without external calls.
 from __future__ import annotations
 
-from contextlib import asynccontextmanager
-from datetime import datetime, timezone
-from pathlib import Path
+from hashlib import sha256
+from io import BytesIO
 from uuid import UUID, uuid4
+from zipfile import ZipFile
 
-import pytest
+import httpx
 
-from sustainability_desk.contract.stored_report_state import StoredReportStateV4
-from sustainability_desk.persistence import lightweight_report_generations as generation_dal
-from knowledge_package_fixtures import SSE_PACKAGE
-
-
-NOW = datetime(2026, 7, 30, tzinfo=timezone.utc)
-
-
-class _Transaction:
-    def __init__(self, connection: "_Connection") -> None:
-        self.connection = connection
-
-    async def __aenter__(self) -> None:
-        self.connection.transaction_enters += 1
-
-    async def __aexit__(self, *_args: object) -> None:
-        self.connection.transaction_exits += 1
-
-
-class _Connection:
-    def __init__(
-        self,
-        *,
-        fetchrows: list[dict[str, object] | None] | None = None,
-        fetchvals: list[object] | None = None,
-        execute_results: list[str] | None = None,
-    ) -> None:
-        self.fetchrows = list(fetchrows or ())
-        self.fetchvals = list(fetchvals or ())
-        self.execute_results = list(execute_results or ())
-        self.statements: list[tuple[str, tuple[object, ...]]] = []
-        self.transaction_enters = 0
-        self.transaction_exits = 0
-
-    def transaction(self) -> _Transaction:
-        return _Transaction(self)
-
-    async def fetchrow(self, sql: str, *args: object):
-        self.statements.append((sql, args))
-        if not self.fetchrows:
-            raise AssertionError(f"没有为 fetchrow 准备返回值：{sql}")
-        return self.fetchrows.pop(0)
-
-    async def fetchval(self, sql: str, *args: object):
-        self.statements.append((sql, args))
-        if not self.fetchvals:
-            raise AssertionError(f"没有为 fetchval 准备返回值：{sql}")
-        return self.fetchvals.pop(0)
-
-    async def execute(self, sql: str, *args: object) -> str:
-        self.statements.append((sql, args))
-        if self.execute_results:
-            return self.execute_results.pop(0)
-        return "INSERT 0 1" if "insert into" in sql.lower() else "UPDATE 1"
-
-    async def fetch(self, sql: str, *args: object):
-        self.statements.append((sql, args))
-        return []
+from local_e2e_fixture import DEFAULT_INPUT_FIXTURE_PATH, load_local_e2e_fixture_recipe, synthesize_stored_report_state
+from sqlite_test_support import read_row
+from sustainability_desk import lightweight_report_generation as generation
+from sustainability_desk.accounts.local_session import LocalSessions
+from sustainability_desk.api.app import create_local_app
+from sustainability_desk.api.local_session import LOCAL_SESSION_PATH, SESSION_PROOF_HEADER, LoopbackAddress
+from sustainability_desk.contract.contract_version import contract_version
+from sustainability_desk.contract.stored_report_state import SERVER_OWNED_STATE_FIELDS
+from sustainability_desk.llm import generate_all as block_harness
+from sustainability_desk.llm.generate_module_titles import GeneratedReportModuleTitle, GeneratedReportModuleTitles
+from sustainability_desk.material.agent_worker import MaterialAgentWorker
+from sustainability_desk.material.intake.storage import MaterialStorageClient
+from sustainability_desk.persistence import lightweight_report_generations as runs, reports
+from sustainability_desk.persistence.settings import persistence_settings
+from sustainability_desk.persistence.sqlite_workbench import open_sqlite_workbench
+from knowledge_package_fixtures import SSE_REPORT_PROFILE_ID
 
 
-class _Pool:
-    def __init__(self, connection: _Connection) -> None:
-        self.connection = connection
-
-    @asynccontextmanager
-    async def acquire(self):
-        yield self.connection
-
-    async def fetchrow(self, sql: str, *args: object):
-        return await self.connection.fetchrow(sql, *args)
-
-
-def _run_row(
-    *,
-    run_id: UUID,
-    account_id: UUID,
-    report_id: UUID,
-    snapshot_id: UUID,
-    idempotency_key: UUID,
-    input_fingerprint: str = "a" * 64,
-    model_id: str = "luna",
-    expected_block_ids: tuple[str, ...] = ("block/a", "block/b"),
-    status: str = "queued",
-) -> dict[str, object]:
-    return {
-        "id": run_id,
-        "account_id": account_id,
-        "report_id": report_id,
-        "material_set_snapshot_id": snapshot_id,
-        "base_report_state_seq": 1,
-        "input_fingerprint": input_fingerprint,
-        "idempotency_key": idempotency_key,
-        "model_id": model_id,
-        "status": status,
-        "attempt": 0,
-        "max_attempts": 2,
-        "lease_token": None,
-        "expected_block_ids": list(expected_block_ids),
-        "block_results": [],
-        "result_report_state_seq": None,
-        "result_revision_id": None,
-        "failure_code": None,
-        "started_at": None,
-    }
-
-
-def _lease(
-    *,
-    run_id: UUID | None = None,
-    account_id: UUID | None = None,
-    report_id: UUID | None = None,
-    snapshot_id: UUID | None = None,
-) -> generation_dal.ReportGenerationLease:
-    return generation_dal.ReportGenerationLease(
-        run_id=run_id or uuid4(),
-        lease_token=uuid4(),
-        account_id=account_id or uuid4(),
-        report_id=report_id or uuid4(),
-        material_set_snapshot_id=snapshot_id or uuid4(),
-        base_report_state_seq=1,
-        input_fingerprint="a" * 64,
-        model_id="luna",
-        expected_block_ids=("block/a", "block/b"),
-        attempt=1,
+async def test_local_worker_publishes_and_downloads_verified_docx(database, workbench, tmp_path, monkeypatch):
+    owner = workbench[1]
+    recipe = load_local_e2e_fixture_recipe(DEFAULT_INPUT_FIXTURE_PATH)
+    state = synthesize_stored_report_state(recipe)
+    report = await reports.create_report(
+        database, owner.account_id, title="晟原合成验收", report_type="lightweight",
+        report_profile_id=SSE_REPORT_PROFILE_ID, data_classification="synthetic",
+        contract_version=contract_version(recipe.knowledge_package), initial_state=state,
     )
 
-
-def _successful_results() -> tuple[dict, ...]:
-    return (
-        {
-            "blockId": "block/a",
-            "kind": "paragraph",
-            "status": "ready",
-        },
-        {
-            "blockId": "block/b",
-            "kind": "table",
-            "status": "omitted",
-            "reason": "当前报告期无适用数据行。",
-        },
+    state = synthesize_stored_report_state(recipe, report_id=report.id)
+    input_seq = await reports.put_state(
+        database, owner.account_id, report.id, state.model_dump(mode="json", by_alias=True),
+        base_seq=1, writes=SERVER_OWNED_STATE_FIELDS,
     )
 
-
-def _artifacts() -> tuple[generation_dal.ReportArtifactWrite, ...]:
-    return (
-        generation_dal.ReportArtifactWrite(
-            artifact_id=uuid4(),
-            kind="word",
-            filename="报告.docx",
-            media_type=(
-                "application/vnd.openxmlformats-officedocument."
-                "wordprocessingml.document"
-            ),
-            content_fingerprint="b" * 64,
-            storage_ref="local/run/report.docx",
-        ),
-        generation_dal.ReportArtifactWrite(
-            artifact_id=uuid4(),
-            kind="review",
-            filename="客户审阅包.html",
-            media_type="text/html",
-            content_fingerprint="c" * 64,
-            storage_ref="local/run/review.html",
-        ),
-        generation_dal.ReportArtifactWrite(
-            artifact_id=uuid4(),
-            kind="internal_audit",
-            filename="内部审计包.json",
-            media_type="application/json",
-            content_fingerprint="d" * 64,
-            storage_ref="local/run/internal-audit.json",
-        ),
-    )
-
-
-@pytest.mark.asyncio
-async def test_enqueue_replays_only_the_same_complete_input() -> None:
-    account_id = uuid4()
-    report_id = uuid4()
-    snapshot_id = uuid4()
-    run_id = uuid4()
-    idempotency_key = uuid4()
-    known = _run_row(
-        run_id=run_id,
-        account_id=account_id,
-        report_id=report_id,
-        snapshot_id=snapshot_id,
-        idempotency_key=idempotency_key,
-    )
-    connection = _Connection(fetchrows=[known])
-
-    replayed = await generation_dal.enqueue_generation(
-        _Pool(connection),  # type: ignore[arg-type]
-        run_id=uuid4(),
-        account_id=account_id,
-        report_id=report_id,
-        material_set_snapshot_id=snapshot_id,
-        base_report_state_seq=1,
-        input_fingerprint="a" * 64,
-        idempotency_key=idempotency_key,
-        model_id="luna",
-        expected_block_ids=("block/a", "block/b"),
-    )
-
-    assert replayed.run_id == run_id
-    assert len(connection.statements) == 1
-
-    connection = _Connection(fetchrows=[known])
-    with pytest.raises(
-        generation_dal.ReportGenerationConflictError,
-        match="幂等键",
-    ):
-        await generation_dal.enqueue_generation(
-            _Pool(connection),  # type: ignore[arg-type]
-            run_id=uuid4(),
-            account_id=account_id,
-            report_id=report_id,
-            material_set_snapshot_id=uuid4(),
-            base_report_state_seq=1,
-            input_fingerprint="a" * 64,
-            idempotency_key=idempotency_key,
-            model_id="luna",
-            expected_block_ids=("block/a", "block/b"),
-        )
-
-
-@pytest.mark.asyncio
-async def test_enqueue_requires_snapshot_owned_by_the_same_report() -> None:
-    account_id = uuid4()
-    report_id = uuid4()
-    connection = _Connection(
-        fetchrows=[None, None],
-        fetchvals=[1],
-    )
-
-    with pytest.raises(
-        generation_dal.ReportGenerationConflictError,
-        match="资料集合",
-    ):
-        await generation_dal.enqueue_generation(
-            _Pool(connection),  # type: ignore[arg-type]
-            run_id=uuid4(),
-            account_id=account_id,
-            report_id=report_id,
-            material_set_snapshot_id=uuid4(),
-            base_report_state_seq=1,
-            input_fingerprint="a" * 64,
-            idempotency_key=uuid4(),
-            model_id="luna",
-            expected_block_ids=("block/a",),
-        )
-
-    assert any(
-        "from material_set_snapshots" in sql
-        and "report_id = $2" in sql
-        and "account_id = $3" in sql
-        for sql, _args in connection.statements
-    )
-
-
-@pytest.mark.asyncio
-async def test_claim_requires_current_snapshot_and_every_planned_mapping_scope() -> None:
-    connection = _Connection(fetchrows=[None])
-
-    claimed = await generation_dal.claim_generation(
-        _Pool(connection),  # type: ignore[arg-type]
-        worker_id="worker-1",
-    )
-
-    assert claimed is None
-    sql = connection.statements[0][0]
-    assert "material_set_snapshots" in sql
-    assert "jsonb_array_elements" in sql
-    assert "file_dossiers" in sql
-    assert "file_run.status = 'succeeded'" in sql
-    assert "snapshot_payload -> 'mapping_plan' -> 'scopes'" in sql
-    assert "plan_scope ->> 'scope_id'" in sql
-    assert "mapping_run.status = 'succeeded'" in sql
-    assert "file_run.status in ('queued', 'running')" in sql
-    assert "mapping_run.status in ('queued', 'running')" in sql
-
-
-@pytest.mark.asyncio
-async def test_complete_generation_is_one_transaction_and_requires_full_outputs(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    lease = _lease()
-    planned = generation_dal.PlannedReportRevision(
-        revision_id=uuid4(),
-        revision=1,
-    )
-    run_row = _run_row(
-        run_id=lease.run_id,
-        account_id=lease.account_id,
-        report_id=lease.report_id,
-        snapshot_id=lease.material_set_snapshot_id,
-        idempotency_key=uuid4(),
-        status="running",
-    )
-    run_row.update(
-        {
-            "lease_token": lease.lease_token,
-            "attempt": 1,
+    async def draft(block, instance_report, _n, _model_id, _observation, _policy, _evidence):
+        kind = block_harness._result_kind(block)
+        if kind == "table":
+            return {"blockId": block.id, "kind": kind, "status": "omitted", "reason": "合成验证没有补充表格行"}
+        title = block_harness._title_section_key(instance_report, block.id)
+        return {
+            "blockId": block.id, "kind": kind, "status": "ready", "titleSectionKey": title,
+            "variants": [{"content": "公司依法开展可持续发展管理，明确相关岗位职责。", "displayTitle": "管理措施详述"}],
         }
-    )
-    connection = _Connection(
-        fetchrows=[run_row, {"state_seq": 1}],
-        fetchvals=[1, 2],
-    )
 
-    new_seq = await generation_dal.complete_generation(
-        _Pool(connection),  # type: ignore[arg-type]
-        lease=lease,
-        planned_revision=planned,
-        state=StoredReportStateV4(version=4),
-        content_fingerprint="e" * 64,
-        block_results=_successful_results(),
-        artifacts=_artifacts(), package=SSE_PACKAGE,
+    async def company_summary(*_args, **_kwargs):
+        return "晟原是本次验收使用的合成企业。"
+
+    async def module_titles(report_instance, **_kwargs):
+        return GeneratedReportModuleTitles(modules=[
+            GeneratedReportModuleTitle(reportModuleId=section.reportModuleId, displayTitle="可持续发展行动")
+            for section in report_instance.sections if section.reportModuleId is not None
+        ])
+
+    monkeypatch.setattr(block_harness, "_generate_one", draft)
+    monkeypatch.setattr(generation, "derive_company_business_summary", company_summary)
+    monkeypatch.setattr(generation, "generate_report_module_titles", module_titles)
+    monkeypatch.setattr(generation, "resolve_selected_model_id", lambda _requested: "synthetic-test")
+
+    address = LoopbackAddress(9171)
+    storage = MaterialStorageClient(persistence_settings())
+    sessions = LocalSessions(owner.account_id)
+    first_worker = MaterialAgentWorker(database=database, storage=storage, worker_id="before-restart")
+    app = create_local_app(
+        database=database, address=address, sessions=sessions, frontend_root=None, worker=first_worker,
     )
+    report_url = f"/api/reports/{report.id}/generations"
+    headers = {"Origin": address.origin}
 
-    assert new_seq == 2
-    assert connection.transaction_enters == 1
-    assert connection.transaction_exits == 1
-    sql = "\n".join(item[0] for item in connection.statements)
-    assert "update report_states" in sql
-    assert "insert into lightweight_report_revisions" in sql
-    assert sql.count("insert into lightweight_report_artifacts") == 3
-    assert "set status = 'succeeded'" in sql
+    async def exchange(client, credentials):
+        response = await client.post(LOCAL_SESSION_PATH, headers=headers, json={"code": credentials.issue_launch_code()})
+        assert response.status_code == 204, response.text
+        return headers | {SESSION_PROOF_HEADER: response.headers[SESSION_PROOF_HEADER]}
 
-    with pytest.raises(ValueError, match="全部适用 Block"):
-        await generation_dal.complete_generation(
-            _Pool(_Connection()),  # type: ignore[arg-type]
-            lease=lease,
-            planned_revision=planned,
-            state=StoredReportStateV4(version=4),
-            content_fingerprint="e" * 64,
-            block_results=(_successful_results()[0],),
-            artifacts=_artifacts(), package=SSE_PACKAGE,
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app, client=("127.0.0.1", 44300)), base_url=address.origin,
+    ) as client:
+        proof = await exchange(client, sessions)
+        request = {"base_report_state_seq": input_seq, "idempotency_key": str(uuid4())}
+        created = await client.post(report_url, headers=proof, json=request)
+        assert created.status_code == 202, created.text
+        run = created.json()
+        assert run["status"] == "queued"
+        replayed = await client.post(report_url, headers=proof, json=request)
+        assert replayed.status_code == 202, replayed.text
+        assert replayed.json()["run_id"] == run["run_id"]
+
+    reopened, persisted_owner = await open_sqlite_workbench(tmp_path / "workbench.sqlite3")
+    assert persisted_owner.account_id == owner.account_id
+    resumed_worker = MaterialAgentWorker(database=reopened, storage=storage, worker_id="after-restart")
+    assert await resumed_worker.run_once()
+
+    row = await read_row(reopened, "SELECT * FROM worker_runs WHERE id = ?", run["run_id"])
+    revision = await read_row(reopened, "SELECT * FROM lightweight_report_revisions WHERE generation_run_id = ?", run["run_id"])
+    assert row["status"] == "succeeded", dict(row)
+    assert revision["export_blocking_issues"] == "[]", revision["export_blocking_issues"]
+    new_sessions = LocalSessions(persisted_owner.account_id)
+    app = create_local_app(
+        database=reopened, address=address, sessions=new_sessions, frontend_root=None, worker=resumed_worker,
+    )
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app, client=("127.0.0.1", 44301)), base_url=address.origin,
+    ) as client:
+        proof = await exchange(client, new_sessions)
+        current = await client.get(report_url + "/" + run["run_id"], headers=proof)
+        assert current.status_code == 200, current.text
+        delivery = current.json()
+        assert delivery["result_report_state_seq"] == input_seq + 1
+        assert delivery["completed_block_count"] == delivery["total_block_count"]
+        assert {artifact["kind"] for artifact in delivery["artifacts"]} == {"word", "review"}
+        assert delivery["events"][-1]["event_type"] == "artifacts_ready"
+        internal = await read_row(
+            reopened, "SELECT id FROM lightweight_report_artifacts WHERE report_revision_id = ? AND kind = 'internal_audit'",
+            revision["id"],
         )
-    with pytest.raises(ValueError, match="三类交付物"):
-        await generation_dal.complete_generation(
-            _Pool(_Connection()),  # type: ignore[arg-type]
-            lease=lease,
-            planned_revision=planned,
-            state=StoredReportStateV4(version=4),
-            content_fingerprint="e" * 64,
-            block_results=_successful_results(),
-            artifacts=_artifacts()[:1], package=SSE_PACKAGE,
-        )
-
-
-@pytest.mark.asyncio
-async def test_export_blocked_completion_saves_report_without_artifacts(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """导出闸阻断：正文照常保存、零交付物、以 action_required 事件引导工作台补齐。"""
-    lease = _lease()
-    planned = generation_dal.PlannedReportRevision(revision_id=uuid4(), revision=1)
-    run_row = _run_row(
-        run_id=lease.run_id,
-        account_id=lease.account_id,
-        report_id=lease.report_id,
-        snapshot_id=lease.material_set_snapshot_id,
-        idempotency_key=uuid4(),
-        status="running",
-    )
-    run_row.update({"lease_token": lease.lease_token, "attempt": 1})
-    connection = _Connection(
-        fetchrows=[run_row, {"state_seq": 1}],
-        fetchvals=[1, 2],
-    )
-
-    new_seq = await generation_dal.complete_generation(
-        _Pool(connection),  # type: ignore[arg-type]
-        lease=lease,
-        planned_revision=planned,
-        state=StoredReportStateV4(version=4),
-        content_fingerprint="e" * 64,
-        block_results=_successful_results(),
-        artifacts=(),
-        export_blocking_issues=("读者反馈邮箱未填写",), package=SSE_PACKAGE,
-    )
-
-    assert new_seq == 2
-    sql = "\n".join(item[0] for item in connection.statements)
-    assert "update report_states" in sql
-    assert "insert into lightweight_report_artifacts" not in sql
-    assert "set status = 'succeeded'" in sql
-    event_args = [
-        args
-        for statement, args in connection.statements
-        if "lightweight_report_generation_events" in statement
-    ]
-    export_blocked_events = [
-        args for args in event_args if "export_blocked" in args
-    ]
-    assert len(export_blocked_events) == 1
-    # action_required=True，且 payload 携带阻断明细供审计。
-    assert True in export_blocked_events[0]
-    assert any("artifacts_ready" not in args for args in event_args)
-    assert not any("artifacts_ready" in args for args in event_args)
-
-    # 阻断与交付物互斥：闸没放行时携带交付物是程序错误。
-    with pytest.raises(ValueError, match="不得携带交付物"):
-        await generation_dal.complete_generation(
-            _Pool(_Connection()),  # type: ignore[arg-type]
-            lease=lease,
-            planned_revision=planned,
-            state=StoredReportStateV4(version=4),
-            content_fingerprint="e" * 64,
-            block_results=_successful_results(),
-            artifacts=_artifacts(),
-            export_blocking_issues=("读者反馈邮箱未填写",), package=SSE_PACKAGE,
-        )
-
-
-@pytest.mark.asyncio
-async def test_failed_completion_update_rolls_back_transaction(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    lease = _lease()
-    run_row = _run_row(
-        run_id=lease.run_id,
-        account_id=lease.account_id,
-        report_id=lease.report_id,
-        snapshot_id=lease.material_set_snapshot_id,
-        idempotency_key=uuid4(),
-        status="running",
-    )
-    run_row["lease_token"] = lease.lease_token
-    run_row["attempt"] = 1
-    # revision + 3 artifacts 成功，最终 run CAS 返回 UPDATE 0。
-    connection = _Connection(
-        fetchrows=[run_row, {"state_seq": 1}],
-        fetchvals=[1, 2],
-        execute_results=[
-            "INSERT 0 1",
-            "INSERT 0 1",
-            "INSERT 0 1",
-            "INSERT 0 1",
-            "UPDATE 0",
-        ],
-    )
-
-    with pytest.raises(generation_dal.ReportGenerationLeaseError):
-        await generation_dal.complete_generation(
-            _Pool(connection),  # type: ignore[arg-type]
-            lease=lease,
-            planned_revision=generation_dal.PlannedReportRevision(
-                revision_id=uuid4(),
-                revision=1,
-            ),
-            state=StoredReportStateV4(version=4),
-            content_fingerprint="e" * 64,
-            block_results=_successful_results(),
-            artifacts=_artifacts(), package=SSE_PACKAGE,
-        )
-
-    assert connection.transaction_enters == connection.transaction_exits == 1
-
-
-@pytest.mark.asyncio
-async def test_fail_generation_never_writes_report_revision_or_artifact() -> None:
-    lease = _lease()
-    connection = _Connection()
-
-    await generation_dal.fail_generation(
-        _Pool(connection),  # type: ignore[arg-type]
-        lease=lease,
-        failure_code="generation_failed",
-        user_message="生成失败，请稍后重试。",
-    )
-
-    sql = "\n".join(item[0] for item in connection.statements).lower()
-    assert "update lightweight_report_generation_runs" in sql
-    assert "insert into lightweight_report_generation_events" in sql
-    assert "lease_expires_at > now()" in sql
-    assert "report_states" not in sql
-    assert "lightweight_report_revisions" not in sql
-    assert "lightweight_report_artifacts" not in sql
-
-
-@pytest.mark.asyncio
-async def test_artifact_query_only_returns_successful_customer_visible_artifact() -> None:
-    account_id = uuid4()
-    report_id = uuid4()
-    artifact_id = uuid4()
-    row = {
-        "id": artifact_id,
-        "kind": "word",
-        "filename": "报告.docx",
-        "media_type": "application/octet-stream",
-        "content_fingerprint": "a" * 64,
-        "storage_ref": "local/report.docx",
-        "report_revision_id": uuid4(),
-        "generation_run_id": uuid4(),
-    }
-    connection = _Connection(fetchrows=[row])
-
-    artifact = await generation_dal.artifact_download_target(
-        _Pool(connection),  # type: ignore[arg-type]
-        account_id=account_id,
-        report_id=report_id,
-        artifact_id=artifact_id,
-    )
-
-    assert artifact.artifact_id == artifact_id
-    sql = connection.statements[0][0]
-    assert "join lightweight_report_generation_runs" in sql
-    assert "run.status = 'succeeded'" in sql
-    assert "artifact.kind <> 'internal_audit'" in sql
-
-
-def test_generation_baseline_enforces_cross_table_report_lineage() -> None:
-    sql = (
-        Path(__file__).resolve().parents[2]
-        / "supabase"
-        / "migrations"
-        / "20260904000000_local_single_user_baseline.sql"
-    ).read_text("utf-8").lower()
-
-    assert "material_set_snapshots_id_report_account_key" in sql
-    assert "lightweight_report_generation_runs_id_report_account_key" in sql
-    assert "lightweight_report_revisions_lineage_key" in sql
-    assert (
-        'foreign key ("material_set_snapshot_id", "report_id", "account_id")'
-        in sql
-    )
-    assert (
-        'foreign key ("result_revision_id", "report_id", "account_id", "id")'
-        in sql
-    )
-    assert (
-        'foreign key ("report_revision_id", "report_id", "account_id", '
-        '"generation_run_id")'
-        in sql
-    )
-    assert '"jsonb_array_length"("block_results")' in sql
-    for table in (
-        "lightweight_report_generation_runs",
-        "lightweight_report_revisions",
-        "lightweight_report_generation_events",
-        "lightweight_report_artifacts",
-    ):
-        assert (
-            f'grant select, insert, update, delete on table "public"."{table}"'
-            not in sql
-        )
+        assert internal is not None
+        private_href = f"{report_url}/{run['run_id']}/artifacts/{internal['id']}/download"
+        assert (await client.get(private_href, headers=proof)).status_code == 404
+        for entry in delivery["artifacts"]:
+            href = entry["download_href"]
+            assert (await client.get(href, headers=headers)).status_code == 401
+            docx = await client.get(href, headers=proof)
+            assert docx.status_code == 200, docx.text if docx.status_code != 200 else ""
+            assert docx.headers["content-type"].endswith("wordprocessingml.document")
+            with ZipFile(BytesIO(docx.content)) as archive:
+                assert archive.testzip() is None
+                assert "word/document.xml" in archive.namelist()
+                assert recipe.reportingEntity.encode() in archive.read("word/document.xml")
+            target = await runs.artifact_download_target(
+                reopened, account_id=owner.account_id, report_id=report.id,
+                artifact_id=UUID(entry["artifact_id"]),
+            )
+            assert sha256(docx.content).hexdigest() == target.content_fingerprint

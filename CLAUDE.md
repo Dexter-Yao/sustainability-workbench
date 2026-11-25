@@ -35,7 +35,7 @@
 ## 当前形态
 
 - **本机单用户**：一个权益档 `local_single_user@1`，无注册、无云端、无付费分级。
-  界面没有注册页，第一个账号用 `make provision-owner` 建（见 `SETUP.md`）。
+  启动器首次打开数据目录时建立账户，运行中沿用本机授权与 SQLite（见 `SETUP.md`）。
 - **生成模型**可换：默认走 Azure OpenAI，也可用任何 OpenAI 兼容服务
   （`backend/.env.example` 的 `OPENAI_COMPAT_*`）。注册表见 `llm/model_registry.py`，
   密钥只以环境变量名登记，绝不写值。
@@ -54,8 +54,7 @@
 
 ## 验证
 
-- `make verify`：后端 pytest + 前端 test/lint/build。**必须先 `supabase start`**——
-  栈没起时持久化用例走 `pytest.skip` 静默跳过，你会看到全绿但数据库层一条没验过。
+- `make verify` 运行后端 pytest 和前端 test/lint/build。持久化用例使用临时 SQLite，连接或写入失败直接报错。
 - 后端 `uv run --project backend ruff check src tests` 不在 verify 内，需单独跑。
   **注意它对版本敏感**：本仓没有 `[tool.ruff]` 配置，也没把 ruff 列进依赖，
   故结论相对于你本机装的那个版本成立（实测 0.12 全通过、0.16 报 675 条，
@@ -158,6 +157,3 @@
   改这块时注意两件已验证的事实：交付文档里**没有 `TOC` 域、只有 `PAGEREF`**，故
   `w:updateFields`（全域刷新，会触发 Word 的外部内容安全提示）既不需要也不该加回来；
   占位缓存写的是「1」，少了 `dirty` 标记会让每条目录都显示第 1 页——那比报错更糟。
-- **钩子先断言数据库前置，不满足就拒绝推送，这是刻意设计。** 持久化用例在本机 Supabase 栈
-  未启动时走 `pytest.skip`，pytest 不报错、只把用例跳过，全绿结果会掩盖「持久化从未被验证」。
-  前置不满足时先 `supabase start`，不要绕过。

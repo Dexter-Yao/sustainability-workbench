@@ -10,7 +10,7 @@ import pytest
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
-from sustainability_desk.api.app import app
+from sqlite_test_support import app
 from sustainability_desk.api.report_generation_router import (
     authorized_report_projection,
 )
@@ -131,7 +131,7 @@ def _artifact(
 
 def _service(reader: _ArtifactReader) -> LightweightReportGenerationService:
     return LightweightReportGenerationService(
-        pool=object(),
+        database=object(),
         account_id=ACCOUNT_ID,
         report_id=REPORT_ID,
         workbench_enabled=True,
@@ -197,21 +197,11 @@ async def test_internal_audit_direct_download_is_not_found_without_storage_read(
 ) -> None:
     content = b"internal"
 
-    async def get_generation(*_args, **_kwargs):
-        return (
-            _run(),
-            (),
-            (
-                _artifact(
-                    artifact_id=INTERNAL_AUDIT_ID,
-                    kind="internal_audit",
-                    filename="internal.md",
-                    content=content,
-                ),
-            ),
-        )
+    async def artifact_download_target(_database, *, account_id, report_id, artifact_id):
+        assert (account_id, report_id, artifact_id) == (ACCOUNT_ID, REPORT_ID, INTERNAL_AUDIT_ID)
+        raise generations_dal.ReportGenerationPersistenceError("报告交付物不存在")
 
-    monkeypatch.setattr(generations_dal, "get_generation", get_generation)
+    monkeypatch.setattr(generations_dal, "artifact_download_target", artifact_download_target)
     reader = _ArtifactReader(content)
 
     with pytest.raises(

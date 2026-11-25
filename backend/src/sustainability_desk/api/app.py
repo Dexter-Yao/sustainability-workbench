@@ -2,6 +2,7 @@
 # ABOUTME: 本地开发用；CORS 放行项目声明的前端回环入口；渲染基底（规范化模板）首次请求时构建并缓存。
 # ABOUTME(en): FastAPI service — product API for report diagnostics/export, atomic whole-section generation and
 # ABOUTME(en): deterministic derivation. Local development; CORS allows declared frontend loopback origins.
+import asyncio
 import logging
 import tempfile
 from contextlib import asynccontextmanager
@@ -9,8 +10,7 @@ from dataclasses import asdict, replace
 from pathlib import Path
 from uuid import UUID
 
-from fastapi import FastAPI, HTTPException, Query, Request
-from fastapi.middleware.cors import CORSMiddleware
+from fastapi import APIRouter, FastAPI, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, ConfigDict, Field as PydanticField
 
@@ -67,7 +67,12 @@ from sustainability_desk.api.report_generation_router import (
     router as report_generation_router,
 )
 from sustainability_desk.api.internal_audit_router import router as internal_audit_router
-from sustainability_desk.api.runtime_router import router as runtime_router
+from sustainability_desk.accounts.local_session import LocalSessions
+from sustainability_desk.api.local_session import LoopbackAddress, install_local_sessions
+from sustainability_desk.api.static_frontend import mount_frontend
+from sustainability_desk.material.agent_worker import MaterialAgentWorker
+from sustainability_desk.persistence.sqlite_accounts import read_account_context
+from sustainability_desk.persistence.sqlite_db import SQLiteDatabase
 from sustainability_desk.api.structured_input_router import (
     account_router as structured_input_account_router,
     router as structured_input_router,
@@ -78,13 +83,12 @@ from sustainability_desk.accounts.service import (
     AccountContext,
     effective_report_profile,
     effective_report_scope,
-    get_account_context,
 )
 from sustainability_desk.accounts.entitlement_profiles import EntitlementProfile
 from sustainability_desk.persistence import reports as reports_dal
 from sustainability_desk.persistence import layout_evidence_assets as layout_asset_dal
 from sustainability_desk.persistence import material_agent_pipeline as pipeline_dal
-from sustainability_desk.persistence.db import create_pool
+from sustainability_desk.persistence.db import get_database
 from sustainability_desk.persistence.section_generations import (
     GenerationAlreadyRunningError,
     GenerationBatchStatusConflictError,
@@ -113,15 +117,6 @@ from sustainability_desk.persistence.generation_runs import (
 )
 from sustainability_desk.persistence.settings import persistence_settings
 from sustainability_desk.request_context import RequestContextMiddleware
-from sustainability_desk.runtime_environment import (
-    assert_environment_boundary,
-    runtime_environment,
-)
-
-LOCAL_FRONTEND_ORIGINS = [
-    "http://localhost:3000",
-    "http://127.0.0.1:3000",
-]
 
 ROOT = Path(__file__).resolve().parents[4]
 BACKEND = Path(__file__).resolve().parents[3]
@@ -134,40 +129,62 @@ logging.basicConfig(
 )
 
 
-@asynccontextmanager
-async def _lifespan(_app: FastAPI):
-    settings = persistence_settings()
-    assert_environment_boundary(
-        runtime_environment(),
-        persistence_configured=settings.configured,
-        supabase_url=settings.supabase_url,
+logger = logging.getLogger(__name__)
+product_routes = APIRouter()
+
+
+def include_product_routes(app: FastAPI) -> None:
+    """Install the HTTP routes and their stable error contract."""
+    register_error_handlers(app)
+    app.include_router(health_router)
+    app.include_router(account_router)
+    app.include_router(reports_router)
+    app.include_router(material_router)
+    app.include_router(report_generation_router)
+    app.include_router(internal_audit_router)
+    app.include_router(structured_input_router)
+    app.include_router(structured_input_account_router)
+    app.include_router(product_routes)
+    app.add_middleware(RequestContextMiddleware)
+
+
+def create_local_app(
+    *,
+    database: SQLiteDatabase,
+    address: LoopbackAddress,
+    sessions: LocalSessions,
+    frontend_root: Path | None,
+    worker: MaterialAgentWorker,
+) -> FastAPI:
+    """Serve the local workbench with its own protected API and supervised worker."""
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        stop = asyncio.Event()
+        task = asyncio.create_task(worker.run_forever(stop_event=stop), name="workbench-worker")
+        app.state.worker_task = task
+        try:
+            yield
+        finally:
+            stop.set()
+            try:
+                await asyncio.wait_for(task, timeout=10)
+            except TimeoutError:
+                # The durable lease allows an unfinished operation to be reclaimed on restart.
+                logger.info("Workbench worker stopped with unfinished tasks")
+            except Exception:
+                logger.exception("Workbench worker stopped with an error")
+
+    app = FastAPI(
+        title="Sustainability Workbench", lifespan=lifespan,
+        docs_url=None, redoc_url=None, openapi_url=None,
     )
-    _app.state.db_pool = await create_pool(settings) if settings.configured else None
-    try:
-        yield
-    finally:
-        if _app.state.db_pool is not None:
-            await _app.state.db_pool.close()
+    app.state.database = database
+    include_product_routes(app)
+    install_local_sessions(app, address=address, sessions=sessions)
+    if frontend_root is not None:
+        mount_frontend(app, frontend_root)
+    return app
 
-
-app = FastAPI(title="Sustainability Desk API", lifespan=_lifespan)
-register_error_handlers(app)
-app.include_router(health_router)
-app.include_router(runtime_router)
-app.include_router(account_router)
-app.include_router(reports_router)
-app.include_router(material_router)
-app.include_router(report_generation_router)
-app.include_router(internal_audit_router)
-app.include_router(structured_input_router)
-app.include_router(structured_input_account_router)
-app.add_middleware(RequestContextMiddleware)
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=LOCAL_FRONTEND_ORIGINS,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
 
 _shells: dict[str, Path] = {}
 
@@ -186,7 +203,7 @@ def _get_shell(package: KnowledgePackage) -> Path:
 
 
 async def _stored_export_diagnostics(
-    pool,
+    database,
     context: AccountContext,
     report_id: UUID,
     summary: reports_dal.ReportSummary,
@@ -208,7 +225,7 @@ async def _stored_export_diagnostics(
     projected = scope.project_report(
         bind_knowledge_package(report, scope.knowledge_package)
     )
-    stored = await reports_dal.get_state(pool, context.account_id, report_id)
+    stored = await reports_dal.get_state(database, context.account_id, report_id)
     if stored.contract_version != contract_version(scope.knowledge_package):
         raise HTTPException(
             status_code=409,
@@ -231,19 +248,19 @@ async def _stored_export_diagnostics(
     return diag, projected, stored_state
 
 
-@app.post("/api/reports/{report_id}/diagnose")
+@product_routes.post("/api/reports/{report_id}/diagnose")
 async def diagnose_report(
     report: Report, request: Request, user: CurrentUser, report_id: UUID
 ) -> Diagnostics:
     """报告诊断：与 /api/export 同一组合根，前端预检面板与导出闸同源同集。"""
-    pool, context, report_summary = await _account_report_context(
+    database, context, report_summary = await _account_report_context(
         request,
         report_id,
         user,
         capability="can_edit_existing",
     )
     diag, _projected, _stored_state = await _stored_export_diagnostics(
-        pool, context, report_id, report_summary, report
+        database, context, report_id, report_summary, report
     )
     return diag
 
@@ -265,27 +282,27 @@ class PageErrorRequest(BaseModel):
     kind: str
 
 
-@app.post("/api/reports/{report_id}/telemetry/page-reached", status_code=204)
+@product_routes.post("/api/reports/{report_id}/telemetry/page-reached", status_code=204)
 async def report_page_reached(
     body: PageReachedRequest, request: Request, user: CurrentUser, report_id: UUID
 ) -> Response:
     """记录页面到达。观测不得改变产品行为，未知 screenId 静默丢弃而非报错。"""
-    pool, _context, _summary = await _account_report_context(
+    database, _context, _summary = await _account_report_context(
         request, report_id, user, capability="can_edit_existing"
     )
-    await record_page_reached(pool, report_id, body.screen_id)
+    await record_page_reached(database, report_id, body.screen_id)
     return Response(status_code=204)
 
 
-@app.post("/api/reports/{report_id}/telemetry/page-error", status_code=204)
+@product_routes.post("/api/reports/{report_id}/telemetry/page-error", status_code=204)
 async def report_page_error(
     body: PageErrorRequest, request: Request, user: CurrentUser, report_id: UUID
 ) -> Response:
     """记录前端错误发生的页面与类型；诊断细节留在浏览器控制台，不落库。"""
-    pool, _context, _summary = await _account_report_context(
+    database, _context, _summary = await _account_report_context(
         request, report_id, user, capability="can_edit_existing"
     )
-    await record_page_error(pool, report_id, body.screen_id, body.kind)
+    await record_page_error(database, report_id, body.screen_id, body.kind)
     return Response(status_code=204)
 
 
@@ -417,16 +434,16 @@ def plan_report(
     }
 
 
-@app.post("/api/plan", response_model=None)
+@product_routes.post("/api/plan", response_model=None)
 async def plan_report_endpoint(
     req: PlanRequest, request: Request, user: CurrentUser
 ) -> dict | JSONResponse:
     """装配当前 Runtime Report；版本不一致时要求产品显式升级。"""
     try:
-        pool, context, report_summary = await _account_report_context(
+        database, context, report_summary = await _account_report_context(
             request, req.report_id, user, capability="can_edit_existing"
         )
-        stored = await reports_dal.get_state(pool, context.account_id, req.report_id)
+        stored = await reports_dal.get_state(database, context.account_id, req.report_id)
         if (
             req.expected_contract_version is not None
             and req.expected_contract_version != stored.contract_version
@@ -454,7 +471,7 @@ async def plan_report_endpoint(
         )
 
 
-@app.post("/api/export")
+@product_routes.post("/api/export")
 async def export_report(
     report: Report, request: Request, user: CurrentUser, report_id: UUID
 ) -> Response:
@@ -462,7 +479,7 @@ async def export_report(
 
     report_id 必填；登录用户必须拥有该报告，导出产物以 sha256 指纹存档进 exports 桶并记审计事件。
     """
-    pool, context, report_summary = await _account_report_context(
+    database, context, report_summary = await _account_report_context(
         request,
         report_id,
         user,
@@ -470,12 +487,12 @@ async def export_report(
         profile_operation="export",
     )
     diag, report, stored_state = await _stored_export_diagnostics(
-        pool, context, report_id, report_summary, report
+        database, context, report_id, report_summary, report
     )
     if diag.blocking:
         # 生成链路的 export_blocked 有台账，工作台这条 422 同样要落台账，否则漏斗不可见。
         await record_export_blocked(
-            pool,
+            database,
             report_id,
             tuple(i.code for i in diag.issues if i.level == "block"),
         )
@@ -488,11 +505,11 @@ async def export_report(
     # 以服务端 state 为准而非请求体，放置权威与生成路径同源。
     package = knowledge_package_of(report)
     resolved_images = await resolve_layout_images(
-        pool,
+        database,
         account_id=context.account_id,
         report_id=report_id,
         state=stored_state,
-        records=await layout_asset_dal.current_layout_asset_records(pool, report_id),
+        records=await layout_asset_dal.current_layout_asset_records(database, report_id),
         storage=MaterialStorageClient(persistence_settings()),
         package=package,
     )
@@ -504,7 +521,7 @@ async def export_report(
             resolved_images=resolved_images,
         )
         data = out.read_bytes()
-    await archive_export(pool, persistence_settings(), report_id, data)
+    await archive_export(database, persistence_settings(), report_id, data)
     return Response(
         content=data,
         media_type=DOCX_MIME,
@@ -514,11 +531,11 @@ async def export_report(
 
 async def _account_context(request: Request, user) -> AccountContext:
     """从认证主体解析产品 Account；任何映射或 Grant 异常都 fail-closed。"""
-    pool = request.app.state.db_pool
-    if pool is None:
+    database = get_database(request)
+    if database is None:
         raise HTTPException(status_code=503, detail="持久化服务未配置")
     try:
-        return await get_account_context(pool, user.subject)
+        return await read_account_context(database, user.account_id)
     except (AccountNotFoundError, AccountEntitlementError):
         raise HTTPException(status_code=403, detail="Account 权益状态异常")
 
@@ -532,13 +549,13 @@ async def _account_report_context(
     profile_operation: ReportProfileOperation = "report_flow",
 ) -> tuple[object, AccountContext, reports_dal.ReportSummary]:
     """统一的 Report 所有权与能力断言；service role 不因数据库权限而跳过产品授权。"""
-    pool = request.app.state.db_pool
-    if pool is None:
+    database = get_database(request)
+    if database is None:
         raise HTTPException(status_code=503, detail="持久化服务未配置")
     context = await _account_context(request, user)
     try:
         summary = await reports_dal.get_report_summary(
-            pool, context.account_id, report_id
+            database, context.account_id, report_id
         )
     except reports_dal.ReportNotFoundError:
         raise HTTPException(status_code=404, detail="报告不存在")
@@ -551,7 +568,7 @@ async def _account_report_context(
         raise HTTPException(status_code=409, detail=str(error)) from error
     if not bool(context.capabilities().get(capability)):
         raise HTTPException(status_code=403, detail="当前 Account 权益不允许该操作")
-    return pool, context, summary
+    return database, context, summary
 
 
 def _effective_report_profile(
@@ -565,10 +582,10 @@ def _effective_report_profile(
 
 
 async def _generation_pool(request: Request, report_id: UUID, user) -> "object":
-    pool, _context, _report = await _account_report_context(
+    database, _context, _report = await _account_report_context(
         request, report_id, user, capability="can_generate"
     )
-    return pool
+    return database
 
 
 # API 直连生成的两个工作单元根阶段（与使用处同址登记；请求级工作单元，
@@ -583,7 +600,7 @@ MODULE_TITLES_GENERATION_STAGE = register_stage(
 
 @asynccontextmanager
 async def _product_generation(
-    pool,
+    database,
     *,
     account_id: UUID,
     report_id: UUID,
@@ -601,7 +618,7 @@ async def _product_generation(
         user_id=str(account_id),
         contract_version=contract_version,
     )
-    await start_generation_run_safely(pool, run)
+    await start_generation_run_safely(database, run)
     try:
         with open_stage(
             stage,
@@ -610,7 +627,7 @@ async def _product_generation(
         ), observe_generation(run):
             yield run
     finally:
-        await finish_generation_run_safely(pool, run)
+        await finish_generation_run_safely(database, run)
 
 
 class SectionGenerationRequest(BaseModel):
@@ -665,7 +682,7 @@ def _public_batch_response(
     })
 
 
-@app.post("/api/reports/{report_id}/sections/{section_key}/generations")
+@product_routes.post("/api/reports/{report_id}/sections/{section_key}/generations")
 async def generate_section(
     report_id: UUID,
     section_key: str,
@@ -682,7 +699,7 @@ async def generate_section(
     )
     from sustainability_desk.llm.generate_all import blocks_for_section, generate_all
 
-    pool, context, report_summary = await _account_report_context(
+    database, context, report_summary = await _account_report_context(
         request,
         report_id,
         user,
@@ -691,7 +708,7 @@ async def generate_section(
         profile_operation="workbench",
     )
     profile = _effective_report_profile(context, report_summary)
-    stored = await reports_dal.get_state(pool, context.account_id, report_id)
+    stored = await reports_dal.get_state(database, context.account_id, report_id)
     scope = effective_report_scope(
         context,
         created_under_profile_id=report_summary.created_under_profile_id,
@@ -726,7 +743,7 @@ async def generate_section(
         scope.knowledge_package
     )
     mapped_evidence = await resolve_section_mapped_evidence(
-        pool,
+        database,
         account_id=context.account_id,
         report_id=report_id,
         expected_block_ids=expected_block_ids,
@@ -737,7 +754,7 @@ async def generate_section(
             detail="该页面包含按资料出具的内容，需先完成资料处理后再重写本节。",
         )
     material_snapshot_record = await pipeline_dal.latest_material_set_snapshot(
-        pool,
+        database,
         account_id=context.account_id,
         report_id=report_id,
     )
@@ -756,7 +773,7 @@ async def generate_section(
     )
     try:
         batch = await reserve_batch(
-            pool,
+            database,
             account_id=context.account_id,
             report_id=report_id,
             section_key=section_key,
@@ -780,9 +797,9 @@ async def generate_section(
         )
 
     if batch.replayed:
-        replay_state = await reports_dal.get_state(pool, context.account_id, report_id)
+        replay_state = await reports_dal.get_state(database, context.account_id, report_id)
         allowance = await rewrite_allowance(
-            pool,
+            database,
             report_id=report_id,
             section_key=section_key,
             quota=profile.section_regeneration_limit,
@@ -797,7 +814,7 @@ async def generate_section(
     company_summary: str | None = None
     try:
         async with _product_generation(
-            pool,
+            database,
             account_id=context.account_id,
             report_id=report_id,
             block_id=section_key,
@@ -838,7 +855,7 @@ async def generate_section(
             material_set_fingerprint=material_set_fingerprint,
         )
         new_seq = await complete_batch(
-            pool,
+            database,
             batch=batch,
             results=results,
             package=scope.knowledge_package,
@@ -849,10 +866,10 @@ async def generate_section(
     except GenerationStateConflictError:
         raise HTTPException(status_code=409, detail="状态快照已在别处更新")
     except ValueError as exc:
-        await fail_batch(pool, batch.id, str(exc))
+        await fail_batch(database, batch.id, str(exc))
         raise HTTPException(status_code=422, detail="本页未能完整生成，报告未发生修改")
     except Exception as exc:
-        await fail_batch(pool, batch.id, type(exc).__name__)
+        await fail_batch(database, batch.id, type(exc).__name__)
         logging.getLogger(__name__).exception(
             "整节生成失败 reportId=%s sectionKey=%s batchId=%s",
             report_id,
@@ -861,9 +878,9 @@ async def generate_section(
         )
         raise HTTPException(status_code=502, detail="本页生成失败，报告未发生修改")
 
-    updated = await reports_dal.get_state(pool, context.account_id, report_id)
+    updated = await reports_dal.get_state(database, context.account_id, report_id)
     allowance = await rewrite_allowance(
-        pool,
+        database,
         report_id=report_id,
         section_key=section_key,
         quota=profile.section_regeneration_limit,
@@ -884,7 +901,7 @@ class SectionGenerationFreshnessRequest(BaseModel):
     report: Report
 
 
-@app.post("/api/reports/{report_id}/sections/{section_key}/generation-freshness")
+@product_routes.post("/api/reports/{report_id}/sections/{section_key}/generation-freshness")
 async def section_generation_freshness(
     report_id: UUID,
     section_key: str,
@@ -893,7 +910,7 @@ async def section_generation_freshness(
     user: CurrentUser,
 ) -> SectionGenerationFreshnessResponse:
     """比较当前模型可见输入与最近成功生成输入；不生成内容且不消耗额度。"""
-    pool, context, report_summary = await _account_report_context(
+    database, context, report_summary = await _account_report_context(
         request, report_id, user, capability="can_generate"
     )
     canonical = plan_report(
@@ -904,7 +921,7 @@ async def section_generation_freshness(
     if _find_section(canonical, section_key) is None:
         raise HTTPException(status_code=404, detail="页面不存在")
     freshness_snapshot = await pipeline_dal.latest_material_set_snapshot(
-        pool,
+        database,
         account_id=context.account_id,
         report_id=report_id,
     )
@@ -918,7 +935,7 @@ async def section_generation_freshness(
         ),
     )
     generated = await latest_successful_input_fingerprint(
-        pool,
+        database,
         report_id=report_id,
         section_key=section_key,
     )
@@ -945,7 +962,7 @@ class ReportModuleTitlesGenerationRequest(BaseModel):
     base_state_seq: int = PydanticField(ge=1)
 
 
-@app.post("/api/reports/{report_id}/module-titles/generations")
+@product_routes.post("/api/reports/{report_id}/module-titles/generations")
 async def generate_module_titles(
     report_id: UUID,
     req: ReportModuleTitlesGenerationRequest,
@@ -956,7 +973,7 @@ async def generate_module_titles(
     from sustainability_desk.contract.section_titles import module_fingerprint
     from sustainability_desk.llm.generate_module_titles import generate_report_module_titles
 
-    pool, context, report_summary = await _account_report_context(
+    database, context, report_summary = await _account_report_context(
         request,
         report_id,
         user,
@@ -965,7 +982,7 @@ async def generate_module_titles(
         # 不经本端点，因此这里收紧不影响轻量版生成。
         profile_operation="workbench",
     )
-    stored = await reports_dal.get_state(pool, context.account_id, report_id)
+    stored = await reports_dal.get_state(database, context.account_id, report_id)
     if stored.state_seq != req.base_state_seq:
         raise HTTPException(status_code=409, detail="状态快照已在别处更新")
     canonical = plan_report(
@@ -974,7 +991,7 @@ async def generate_module_titles(
         expected_contract_version=stored.contract_version,
     )["report"]
     async with _product_generation(
-        pool,
+        database,
         account_id=context.account_id,
         report_id=report_id,
         block_id="report.module_titles",
@@ -1010,7 +1027,7 @@ async def generate_module_titles(
     state["sectionTitles"] = section_titles
     try:
         new_seq = await reports_dal.put_state(
-            pool,
+            database,
             context.account_id,
             report_id,
             state,
@@ -1033,7 +1050,7 @@ class MetricSummaryImageRequest(BaseModel):
     report_profile_id: str | None = None
 
 
-@app.post("/api/visualizations/quantitative-metric-summary")
+@product_routes.post("/api/visualizations/quantitative-metric-summary")
 def quantitative_metric_summary_image(
     req: MetricSummaryImageRequest, user: CurrentUser
 ) -> Response:
@@ -1067,7 +1084,7 @@ def quantitative_metric_summary_image(
     return Response(content=png, media_type="image/png")
 
 
-@app.post("/api/assessment/matrix")
+@product_routes.post("/api/assessment/matrix")
 def assessment_matrix(
     assessment: AssessmentResult,
     user: CurrentUser,
@@ -1098,7 +1115,7 @@ def assessment_matrix(
     return Response(content=png, media_type="image/png")
 
 
-@app.get("/api/prompt-config")
+@product_routes.get("/api/prompt-config")
 def prompt_config(user: CurrentUser) -> dict:
     """可生成块清单与准则批注配置，供前端渲染生成入口；均从契约派生。
 

@@ -4,7 +4,7 @@
 // ABOUTME: 两套断言分叉会让本 spec 只能跑一种语言。语言经 SCREENSHOT_LOCALE 指定，默认简体。
 import { mkdirSync, writeFileSync } from "node:fs";
 
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Page } from "./authenticated-fixture";
 
 import type { Dictionary } from "../lib/i18n/dictionary";
 import { en } from "../lib/i18n/en";

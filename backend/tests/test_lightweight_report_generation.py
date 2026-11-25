@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -35,7 +34,6 @@ from sustainability_desk.persistence import reports as reports_dal
 from sustainability_desk.lightweight_report_generation import (
     ReportGenerationInputNotReadyError,
     ReportGenerationMappingError,
-    ReportGenerationServiceError,
     _ensure_generation_workspace,
     _mapping_evidence,
     _material_set_requires_confirmation,
@@ -82,12 +80,10 @@ def _plan(dossier: FileDossier, *block_ids: str) -> FrozenMappingPlan:
     )
 
 
-def test_report_artifact_root_uses_private_absolute_path(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("SUSTAINABILITY_DESK_REPORT_ARTIFACT_ROOT", "/var/tmp/report-artifacts")
-    assert report_artifact_root() == Path("/var/tmp/report-artifacts")
-    monkeypatch.setenv("SUSTAINABILITY_DESK_REPORT_ARTIFACT_ROOT", "artifacts")
-    with pytest.raises(ReportGenerationServiceError, match="绝对路径"):
-        report_artifact_root()
+def test_report_artifact_root_uses_private_data_directory() -> None:
+    from sustainability_desk.persistence.settings import persistence_settings
+
+    assert report_artifact_root() == persistence_settings().data_dir / "deliveries"
 
 
 def test_delivery_docx_filename_uses_report_variants_and_china_date() -> None:

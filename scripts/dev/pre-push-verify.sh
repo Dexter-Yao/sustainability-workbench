@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ABOUTME: git pre-push 的验证入口，跑通 make verify 全链路后才允许推送到远程。
-# ABOUTME: 先断言数据库前置，避免持久化用例静默跳过后伪装成全绿；LibreOffice 可选，只报告不拦截。
+# ABOUTME(en): Persistence tests open temporary SQLite files. LibreOffice is optional.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -13,24 +13,7 @@ fi
 
 started_at=$(date +%s)
 
-# --- 前置断言 ---------------------------------------------------------------
-# 这一项缺失时 pytest 不报错，只把对应用例 skip 掉；不拦住就会推走一份
-# 「持久化从未被验证」的全绿结果。
 echo "== 0/3 前置检查 =="
-
-if ! nc -z 127.0.0.1 54322 >/dev/null 2>&1; then
-  cat >&2 <<'HINT'
-   ✗ 本机 Supabase 栈未启动（127.0.0.1:54322 不可达）
-
-   9 个文件的持久化用例会静默 skip 并显示全绿：账户、报告、生成运行、
-   报告事件与归档、数据库访问边界、API 错误契约、手机号注册、
-   章节生成批次、材料快照排序。
-
-   先启动再推送：  supabase start
-HINT
-  exit 1
-fi
-echo "   ✓ Supabase 栈可达"
 
 # LibreOffice is optional: without a runnable engine the Word export tests take the reader-resolved
 # TOC path and still pass. Say which TOC path went unverified instead of blocking the push.

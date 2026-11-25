@@ -3,7 +3,6 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("@/lib/supabase", () => ({ accessToken: vi.fn().mockResolvedValue("access-token") }));
 vi.mock("@/lib/app-context", () => ({
   useApp: () => ({
     activeReportId: "report-1",

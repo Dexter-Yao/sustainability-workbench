@@ -16,7 +16,10 @@ from sustainability_desk.accounts.service import CapabilityDeniedError
 from sustainability_desk.contract.contract_version import contract_version
 from sustainability_desk.contract.new_report_state import new_report_state
 from sustainability_desk.contract.stored_report_state import StoredReportStateV4
-from sustainability_desk.persistence import sqlite_report_generations as generations
+from sustainability_desk.persistence import lightweight_report_generations as generations
+from sustainability_desk.persistence import material_agent_pipeline as pipeline
+from sustainability_desk.persistence import material_intake
+from sustainability_desk.material.mapping.snapshot import build_material_set_snapshot
 from sustainability_desk.persistence.lightweight_report_generations import (
     PlannedReportRevision,
     ReportArtifactWrite,
@@ -26,7 +29,7 @@ from sustainability_desk.persistence.lightweight_report_generations import (
     ReportGenerationPersistenceError,
 )
 from sustainability_desk.persistence.sqlite_db import SQLiteDatabase
-from sustainability_desk.persistence.sqlite_reports import create_report, get_state, put_state
+from sustainability_desk.persistence.reports import create_report, get_state, put_state
 from sustainability_desk.persistence.sqlite_workbench import open_sqlite_workbench
 from sustainability_desk.persistence.sqlite_worker_queue import (
     WorkerRun,
@@ -74,9 +77,16 @@ async def generation(tmp_path: Path) -> Generation:
         contract_version=contract_version(SSE_PACKAGE),
         initial_state=state,
     )
+    workspace = await material_intake.get_or_create_workspace(
+        database, account_id=owner.account_id, report_id=report.id, adapter_id="test-adapter",
+        contract_version=report.contract_version,
+    )
+    snapshot = build_material_set_snapshot(report_id=report.id, members=())
+    await pipeline.store_material_set_snapshot(database, account_id=owner.account_id, workspace_id=workspace.id, snapshot=snapshot)
     run = WorkerRun(uuid4(), "report_generation", owner.account_id, report.id)
     inputs = generations.ReportGenerationInputs(
-        material_set_snapshot_id=uuid4(),
+        material_set_snapshot_id=snapshot.snapshot_id,
+        idempotency_key=uuid4(),
         base_report_state_seq=1,
         input_fingerprint=_FINGERPRINT,
         model_id="luna",

@@ -8,12 +8,12 @@ from pathlib import Path
 from sustainability_desk.accounts.service import AccountContext
 from sustainability_desk.persistence.sqlite_accounts import ensure_local_owner, initialize_accounts
 from sustainability_desk.persistence.sqlite_db import SQLiteDatabase
-from sustainability_desk.persistence.sqlite_report_generations import initialize_report_generations
-from sustainability_desk.persistence.sqlite_reports import initialize_reports
+from sustainability_desk.persistence.lightweight_report_generations import initialize_report_generations
+from sustainability_desk.persistence.reports import initialize_reports
 from sustainability_desk.persistence.sqlite_worker_queue import create_worker_queue_schema
 
 _APPLICATION_ID = 0x53555354
-_SCHEMA_VERSION = 1
+_SCHEMA_VERSION = 2
 _MINIMUM_SQLITE_VERSION = (3, 38, 0)
 
 
@@ -41,6 +41,20 @@ def _initialize_schema(connection: sqlite3.Connection) -> None:
     initialize_accounts(connection)
     initialize_reports(connection)
     create_worker_queue_schema(connection)
+    _initialize_domain_tables(connection)
     initialize_report_generations(connection)
     connection.execute(f"PRAGMA application_id = {_APPLICATION_ID}")
     connection.execute(f"PRAGMA user_version = {_SCHEMA_VERSION}")
+
+
+def _initialize_domain_tables(connection: sqlite3.Connection) -> None:
+    # executescript commits an open transaction. Install these statements in the same
+    # transaction as the application marker and the parent tables.
+    pending = ""
+    for line in Path(__file__).with_name("workbench_schema.sql").read_text(encoding="utf-8").splitlines(keepends=True):
+        pending += line
+        if sqlite3.complete_statement(pending):
+            connection.execute(pending)
+            pending = ""
+    if pending.strip():
+        raise SQLiteWorkbenchError("The workbench schema contains an incomplete statement")

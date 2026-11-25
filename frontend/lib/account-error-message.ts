@@ -4,8 +4,6 @@ import { ApiError } from "./api-error";
 
 /** 后端 typed 契约里账户链路会出现的稳定 code；未列出的一律走通用兜底。 */
 const MESSAGE_BY_CODE: Record<string, string> = {
-  weak_password: "密码强度不足，请按页面提示重新设置",
-  auth_service_unavailable: "认证服务暂时不可用，请稍后重试",
   active_report_limit_reached: "活跃报告已达上限，删除不再需要的报告后可新建",
 };
 

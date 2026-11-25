@@ -5,12 +5,10 @@ import { BrandMark } from "@/components/brand/brand-mark";
 export function AccountAccessFrame({
   screenId,
   title,
-  description,
   children,
 }: {
   screenId: string;
   title: string;
-  description: string;
   children: React.ReactNode;
 }) {
   return (
@@ -24,15 +22,8 @@ export function AccountAccessFrame({
           <BrandMark size={22} />
         </div>
         <h1 className="text-xl font-medium" style={{ color: "var(--foreground)" }}>{title}</h1>
-        <p className="mt-2 text-sm leading-6" style={{ color: "var(--muted-foreground)" }}>{description}</p>
         <div className="mt-6">{children}</div>
       </div>
     </main>
   );
 }
-
-export const accountInputClass =
-  "gs-input h-10 w-full rounded-md border border-[color:var(--border)] px-3 text-sm";
-
-export const accountButtonClass =
-  "h-10 w-full rounded-md bg-[color:var(--accent)] px-4 text-sm text-[color:var(--accent-foreground)] disabled:opacity-40";

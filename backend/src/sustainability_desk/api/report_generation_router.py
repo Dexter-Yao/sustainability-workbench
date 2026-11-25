@@ -4,19 +4,20 @@
 # ABOUTME(en): Routes expose public projections only; audit packages, Storage refs, prompts, cost and debug stay out.
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 from typing import Annotated
 from urllib.parse import quote
 from uuid import UUID
 
-import asyncpg
+from sustainability_desk.persistence.sqlite_db import SQLiteDatabase
 from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.responses import Response
 
+from sustainability_desk.persistence.sqlite_accounts import read_account_context
 from sustainability_desk.accounts.service import (
     AccountEntitlementError,
     AccountNotFoundError,
-    get_account_context,
     report_capabilities,
 )
 from sustainability_desk.api.auth import CurrentUser
@@ -31,7 +32,7 @@ from sustainability_desk.contract.report_profiles import (
     require_report_profile,
 )
 from sustainability_desk.persistence import reports as reports_dal
-from sustainability_desk.persistence.db import get_pool
+from sustainability_desk.persistence.db import get_database
 from sustainability_desk.report_projection import (
     ReportGenerationArtifactIntegrityError,
     ReportGenerationArtifactNotFoundError,
@@ -51,14 +52,14 @@ router = APIRouter(
     prefix="/api/reports/{report_id}/generations",
     tags=["report-generations"],
 )
-Pool = Annotated[asyncpg.Pool, Depends(get_pool)]
+Database = Annotated[SQLiteDatabase, Depends(get_database)]
 
 
 class _GenerationCommandPort:
     """把 HTTP 命令交给唯一生成准备服务，不复制快照或指纹语义。"""
 
-    def __init__(self, pool: asyncpg.Pool) -> None:
-        self._pool = pool
+    def __init__(self, database: SQLiteDatabase) -> None:
+        self._database = database
 
     async def enqueue(
         self,
@@ -69,7 +70,7 @@ class _GenerationCommandPort:
     ) -> UUID:
         try:
             return await enqueue_report_generation(
-                self._pool,
+                self._database,
                 account_id=account_id,
                 report_id=report_id,
                 request=request,
@@ -89,17 +90,17 @@ class _LocalArtifactReader:
         if target == self._root or self._root not in target.parents:
             raise ReportGenerationArtifactNotFoundError("报告交付物不存在")
         try:
-            return target.read_bytes()
+            return await asyncio.to_thread(target.read_bytes)
         except (FileNotFoundError, IsADirectoryError, OSError) as error:
             raise ReportGenerationArtifactNotFoundError(
                 "报告交付物不存在"
             ) from error
 
 
-def report_generation_enqueue_port(pool: Pool) -> ReportGenerationEnqueuePort:
+def report_generation_enqueue_port(database: Database) -> ReportGenerationEnqueuePort:
     """接入拥有资格、资料快照、指纹与幂等语义的生成准备服务。"""
 
-    return _GenerationCommandPort(pool)
+    return _GenerationCommandPort(database)
 
 
 def report_generation_artifact_reader() -> ReportGenerationArtifactReader:
@@ -121,14 +122,14 @@ ArtifactReader = Annotated[
 async def authorized_report_projection(
     report_id: UUID,
     user: CurrentUser,
-    pool: Pool,
+    database: Database,
     enqueue_port: EnqueuePort,
     artifact_reader: ArtifactReader,
 ) -> LightweightReportGenerationService:
     try:
-        context = await get_account_context(pool, user.subject)
+        context = await read_account_context(database, user.account_id)
         summary = await reports_dal.get_report_summary(
-            pool,
+            database,
             context.account_id,
             report_id,
         )
@@ -153,7 +154,7 @@ async def authorized_report_projection(
     if not capabilities["can_generate"]:
         raise HTTPException(status_code=403, detail="当前 Account 无权生成该报告")
     return LightweightReportGenerationService(
-        pool=pool,
+        database=database,
         account_id=context.account_id,
         report_id=report_id,
         workbench_enabled=profile.workbench_enabled,

@@ -1,8 +1,8 @@
+// @vitest-environment happy-dom
 // ABOUTME: 轻量版结构化输入前端 API 合同测试。
 // ABOUTME: 锁定 report-bound 路径、乐观锁、整批导入及 409 权威快照重载语义。
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("./supabase", () => ({ accessToken: vi.fn().mockResolvedValue("access-token") }));
 
 import {
   downloadAssessmentTemplate,
@@ -50,7 +50,7 @@ const mutation = {
 
 describe("structured input API", () => {
   beforeEach(() => {
-    vi.stubGlobal("window", {});
+    sessionStorage.clear();
   });
 
   afterEach(() => {
@@ -227,7 +227,7 @@ describe("structured input API", () => {
     const click = vi.fn();
     const remove = vi.fn();
     const append = vi.fn();
-    vi.stubGlobal("URL", { createObjectURL, revokeObjectURL });
+    vi.stubGlobal("URL", class extends URL { static createObjectURL = createObjectURL; static revokeObjectURL = revokeObjectURL; });
     vi.stubGlobal("document", {
       createElement: vi.fn().mockReturnValue({ href: "", download: "", click, remove }),
       body: { append },

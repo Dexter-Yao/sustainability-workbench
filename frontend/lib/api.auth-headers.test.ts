@@ -1,42 +1,33 @@
-// ABOUTME: 受保护端点调用回归——要求登录的端点必须携带访问令牌。
-// ABOUTME: prompt-config 要求登录，其唯一调用方若漏加 header，401 会阻断建报后的首页。
+// ABOUTME(en): Ensures protected client calls send only the tab proof to the same-origin API.
 // @vitest-environment happy-dom
-import { afterEach, describe, expect, it, vi } from "vitest";
-
-const accessToken = vi.fn();
-
-vi.mock("./supabase", () => ({
-  accessToken: () => accessToken(),
-}));
+import { afterEach, expect, it, vi } from "vitest";
 
 import { fetchPromptConfig } from "./api";
+import { localApiFetch } from "./local-session";
 
 afterEach(() => {
   vi.unstubAllGlobals();
-  accessToken.mockReset();
+  sessionStorage.clear();
 });
 
-describe("fetchPromptConfig", () => {
-  it("携带访问令牌调用受保护端点", async () => {
-    accessToken.mockResolvedValue("token-abc");
-    const fetchMock = vi.fn().mockResolvedValue({
-      ok: true,
-      json: async () => ({ blocks: [], user_visible_disclosure_clause_annotations: [] }),
-    });
-    vi.stubGlobal("fetch", fetchMock);
+it("sends the tab proof with cookies and never follows redirects", async () => {
+  sessionStorage.setItem("sustainability_desk.session-proof", "test-proof");
+  const fetchMock = vi.fn().mockResolvedValue(new Response(
+    JSON.stringify({ blocks: [], user_visible_disclosure_clause_annotations: [] }),
+  ));
+  vi.stubGlobal("fetch", fetchMock);
+  await fetchPromptConfig();
+  const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+  expect(url).toBe("/api/prompt-config");
+  expect(new Headers(init.headers).get("X-Workbench-Session-Proof")).toBe("test-proof");
+  expect(init.credentials).toBe("same-origin");
+  expect(init.redirect).toBe("error");
+});
 
-    await fetchPromptConfig();
-
-    const [url, init] = fetchMock.mock.calls[0];
-    expect(String(url)).toContain("/api/prompt-config");
-    // 端点要求登录：没有 Authorization 就是线上那次 401。
-    expect((init?.headers as Record<string, string>)?.Authorization).toBe("Bearer token-abc");
-  });
-
-  it("没有令牌时给出可行动的中文提示，不放任 401 冒充服务故障", async () => {
-    accessToken.mockResolvedValue(null);
-    vi.stubGlobal("fetch", vi.fn());
-
-    await expect(fetchPromptConfig()).rejects.toThrow(/登录状态已失效/);
-  });
+it("rejects artifact links outside the current workbench origin", async () => {
+  const fetchMock = vi.fn();
+  vi.stubGlobal("fetch", fetchMock);
+  await expect(localApiFetch("http://127.0.0.1:1/api/reports")).rejects.toThrow("Invalid workbench API path");
+  await expect(localApiFetch("/api/../private")).rejects.toThrow("Invalid workbench API path");
+  expect(fetchMock).not.toHaveBeenCalled();
 });

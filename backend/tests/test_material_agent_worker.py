@@ -31,7 +31,7 @@ async def test_worker_prioritizes_file_agent(monkeypatch) -> None:
         mapping_run,
     )
     worker = MaterialAgentWorker(
-        pool=object(),
+        database=object(),
         storage=object(),  # type: ignore[arg-type]
         worker_id="test-worker",
     )
@@ -69,7 +69,7 @@ async def test_worker_claims_image_agent_when_file_queue_is_empty(monkeypatch) -
         mapping_run,
     )
     worker = MaterialAgentWorker(
-        pool=object(),
+        database=object(),
         storage=object(),  # type: ignore[arg-type]
         worker_id="test-worker",
     )
@@ -107,7 +107,7 @@ async def test_worker_claims_mapping_when_file_and_image_queues_are_empty(monkey
         mapping_run,
     )
     worker = MaterialAgentWorker(
-        pool=object(),
+        database=object(),
         storage=object(),  # type: ignore[arg-type]
         worker_id="test-worker",
     )
@@ -146,7 +146,7 @@ async def test_worker_passes_local_report_and_mapping_scope_filters(monkeypatch)
         mapping_run,
     )
     worker = MaterialAgentWorker(
-        pool=object(),
+        database=object(),
         storage=object(),  # type: ignore[arg-type]
         worker_id="local-e2e-worker",
         report_id=report_id,
@@ -189,7 +189,7 @@ async def test_worker_mapping_mode_never_claims_file_or_report_generation(monkey
         generation_run,
     )
     worker = MaterialAgentWorker(
-        pool=object(),
+        database=object(),
         storage=object(),  # type: ignore[arg-type]
         worker_id="local-e2e-mapping-worker",
         job_kind="mapping",
@@ -232,16 +232,12 @@ async def test_run_forever_consumes_concurrently(monkeypatch) -> None:
         "sustainability_desk.material.agent_worker.process_one_file_agent_run", file_run
     )
     monkeypatch.setattr(
-        "sustainability_desk.material.agent_worker.pipeline_dal.recover_expired_pipeline_runs",
-        noop_recover,
-    )
-    monkeypatch.setattr(
-        "sustainability_desk.material.agent_worker.generation_dal.recover_expired_generation_runs",
+        "sustainability_desk.material.agent_worker.generation_dal.recover_worker_runs",
         noop_recover,
     )
 
     worker = MaterialAgentWorker(
-        pool=object(),
+        database=object(),
         storage=object(),  # type: ignore[arg-type]
         worker_id="test-worker",
     )
@@ -288,16 +284,12 @@ async def test_lease_expiry_does_not_kill_worker(monkeypatch, caplog) -> None:
         "sustainability_desk.material.agent_worker.process_one_file_agent_run", file_run
     )
     monkeypatch.setattr(
-        "sustainability_desk.material.agent_worker.pipeline_dal.recover_expired_pipeline_runs",
-        noop_recover,
-    )
-    monkeypatch.setattr(
-        "sustainability_desk.material.agent_worker.generation_dal.recover_expired_generation_runs",
+        "sustainability_desk.material.agent_worker.generation_dal.recover_worker_runs",
         noop_recover,
     )
 
     worker = MaterialAgentWorker(
-        pool=object(),
+        database=object(),
         storage=object(),  # type: ignore[arg-type]
         worker_id="test-worker",
     )
@@ -338,16 +330,12 @@ async def test_unexpected_node_failure_does_not_kill_worker(monkeypatch) -> None
         "sustainability_desk.material.agent_worker.process_one_file_agent_run", file_run
     )
     monkeypatch.setattr(
-        "sustainability_desk.material.agent_worker.pipeline_dal.recover_expired_pipeline_runs",
-        noop_recover,
-    )
-    monkeypatch.setattr(
-        "sustainability_desk.material.agent_worker.generation_dal.recover_expired_generation_runs",
+        "sustainability_desk.material.agent_worker.generation_dal.recover_worker_runs",
         noop_recover,
     )
 
     worker = MaterialAgentWorker(
-        pool=object(),
+        database=object(),
         storage=object(),  # type: ignore[arg-type]
         worker_id="test-worker",
     )
@@ -389,11 +377,7 @@ async def test_persistent_failure_backs_off(monkeypatch) -> None:
         always_fails,
     )
     monkeypatch.setattr(
-        "sustainability_desk.material.agent_worker.pipeline_dal.recover_expired_pipeline_runs",
-        noop_recover,
-    )
-    monkeypatch.setattr(
-        "sustainability_desk.material.agent_worker.generation_dal.recover_expired_generation_runs",
+        "sustainability_desk.material.agent_worker.generation_dal.recover_worker_runs",
         noop_recover,
     )
     monkeypatch.setattr(
@@ -401,7 +385,7 @@ async def test_persistent_failure_backs_off(monkeypatch) -> None:
     )
 
     worker = MaterialAgentWorker(
-        pool=object(),
+        database=object(),
         storage=object(),  # type: ignore[arg-type]
         worker_id="test-worker",
     )
@@ -443,11 +427,7 @@ async def test_persistent_failure_stops_worker(monkeypatch) -> None:
         always_fails,
     )
     monkeypatch.setattr(
-        "sustainability_desk.material.agent_worker.pipeline_dal.recover_expired_pipeline_runs",
-        noop_recover,
-    )
-    monkeypatch.setattr(
-        "sustainability_desk.material.agent_worker.generation_dal.recover_expired_generation_runs",
+        "sustainability_desk.material.agent_worker.generation_dal.recover_worker_runs",
         noop_recover,
     )
     monkeypatch.setattr(
@@ -455,7 +435,7 @@ async def test_persistent_failure_stops_worker(monkeypatch) -> None:
     )
 
     worker = MaterialAgentWorker(
-        pool=object(),
+        database=object(),
         storage=object(),  # type: ignore[arg-type]
         worker_id="test-worker",
     )
@@ -501,11 +481,7 @@ async def test_success_resets_failure_streak(monkeypatch) -> None:
         alternating,
     )
     monkeypatch.setattr(
-        "sustainability_desk.material.agent_worker.pipeline_dal.recover_expired_pipeline_runs",
-        noop_recover,
-    )
-    monkeypatch.setattr(
-        "sustainability_desk.material.agent_worker.generation_dal.recover_expired_generation_runs",
+        "sustainability_desk.material.agent_worker.generation_dal.recover_worker_runs",
         noop_recover,
     )
     monkeypatch.setattr(
@@ -513,7 +489,7 @@ async def test_success_resets_failure_streak(monkeypatch) -> None:
     )
 
     worker = MaterialAgentWorker(
-        pool=object(),
+        database=object(),
         storage=object(),  # type: ignore[arg-type]
         worker_id="test-worker",
     )
@@ -559,11 +535,7 @@ async def test_circuit_break_winds_down_sibling_consumers(monkeypatch) -> None:
         always_fails,
     )
     monkeypatch.setattr(
-        "sustainability_desk.material.agent_worker.pipeline_dal.recover_expired_pipeline_runs",
-        noop_recover,
-    )
-    monkeypatch.setattr(
-        "sustainability_desk.material.agent_worker.generation_dal.recover_expired_generation_runs",
+        "sustainability_desk.material.agent_worker.generation_dal.recover_worker_runs",
         noop_recover,
     )
     monkeypatch.setattr(
@@ -571,7 +543,7 @@ async def test_circuit_break_winds_down_sibling_consumers(monkeypatch) -> None:
     )
 
     worker = MaterialAgentWorker(
-        pool=object(),
+        database=object(),
         storage=object(),  # type: ignore[arg-type]
         worker_id="test-worker",
     )

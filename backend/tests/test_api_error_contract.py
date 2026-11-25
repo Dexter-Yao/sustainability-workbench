@@ -10,13 +10,12 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
-import asyncpg
 import httpx
 import pytest
 from fastapi import UploadFile
 from httpx import ASGITransport
 
-from sustainability_desk.api.app import app
+from sqlite_test_support import app
 from sustainability_desk.api.auth import AuthenticatedUser, current_user
 from sustainability_desk.contract.api_error import ApiErrorDetail, api_error
 from sustainability_desk.contract.report_profiles import (
@@ -24,9 +23,8 @@ from sustainability_desk.contract.report_profiles import (
     assert_report_profile_operation,
 )
 from sustainability_desk.persistence import reports as reports_dal
-from sustainability_desk.persistence.db import _init_connection, get_pool
+from sustainability_desk.persistence.db import get_database
 
-LOCAL_DB = "postgresql://postgres:postgres@127.0.0.1:54322/postgres"
 
 UUID_PATTERN = re.compile(
     r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b"
@@ -35,16 +33,10 @@ UUID_PATTERN = re.compile(
 # 错误文案里绝不该出现的内部实现痕迹。用户看到它们既无从行动，也暴露了服务端结构。
 FORBIDDEN_FRAGMENTS = (
     "Traceback",
-    "psycopg",
-    "asyncpg",
-    "violates unique constraint",
-    "relation \"",
-    "supabase",
+    "sqlite3",
+    "UNIQUE constraint failed:",
+    "no such table:",
     "Storage HTTP",
-    "weak_password",
-    "error_code",
-    "/auth/v1",
-    "Bearer ",
 )
 
 
@@ -118,9 +110,7 @@ async def test_request_validation_error_keeps_user_input_out_of_response() -> No
     此处驱动真实端点而非直接构造异常——处理器若未注册，默认响应会原样通过。
     """
 
-    app.dependency_overrides[current_user] = lambda: AuthenticatedUser(
-        subject=uuid4(), email=None
-    )
+    app.dependency_overrides[current_user] = lambda: AuthenticatedUser(account_id=uuid4())
     try:
         transport = ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
@@ -154,13 +144,6 @@ async def test_request_validation_error_keeps_user_input_out_of_response() -> No
             assert_clean_user_message(message, context="POST /api/plan 422")
     finally:
         app.dependency_overrides.clear()
-
-
-WEAK_PASSWORD_UPSTREAM_BODY = (
-    '{"code":422,"error_code":"weak_password",'
-    '"msg":"Password should contain at least one character of each: abcdefghijklmnopqrstuvwxyz.",'
-    '"weak_password":{"reasons":["characters"]}}'
-)
 
 
 def test_api_error_builds_typed_detail_without_internal_context() -> None:
@@ -198,7 +181,7 @@ async def test_material_upload_failure_reasons_are_clean_user_text(
         upload=AsyncMock(side_effect=MaterialStorageError(f"Storage HTTP 500: {object_path}")),
     )
     service = mws.MaterialWorkspaceService(
-        pool=object(),
+        database=object(),
         account_id=uuid4(),
         report_id=uuid4(),
         report_contract_version="contract-1",
@@ -256,57 +239,19 @@ def test_material_service_never_writes_exception_text_into_failure_reason() -> N
 
 
 @pytest.fixture
-async def pool():
-    try:
-        created = await asyncpg.create_pool(
-            LOCAL_DB, min_size=1, max_size=3, init=_init_connection, timeout=3
-        )
-    except OSError:
-        pytest.skip("本地 Supabase 栈未启动")
-    yield created
-    await created.close()
-
-
-@pytest.fixture
-async def principal(pool):
-    """建一个名额为 1 的账户，便于触发真实的名额上限 403。"""
-
-    subject = uuid4()
-    await pool.execute("insert into auth.users (id) values ($1)", subject)
-    account_id = await pool.fetchval(
-        "insert into accounts (email) values ($1) returning id",
-        f"api-error-{subject}@example.edu.cn",
-    )
-    await pool.execute(
-        "insert into account_identities (account_id, identity_issuer, identity_subject)"
-        " values ($1, 'primary', $2)",
-        account_id,
-        subject,
-    )
-    await pool.execute(
-        """
-        insert into account_entitlement_grants
-          (account_id, profile_id, starts_at, ends_at, granted_by, reason)
-        values ($1, 'local_single_user@1', now(), now() + interval '1 year',
-                'test', 'integration_test')
-        """,
-        account_id,
-    )
-    yield subject, account_id
-    await pool.execute("delete from accounts where id = $1", account_id)
-    await pool.execute("delete from auth.users where id = $1", subject)
+def principal(workbench):
+    owner = workbench[1].account_id
+    return owner, owner
 
 
 async def test_active_report_limit_response_is_actionable_and_carries_code(
-    pool, principal
+    database, principal
 ) -> None:
     """名额上限的 403 必须给出可行动说明，并携带前端可判定的 code。"""
 
     subject, account_id = principal
-    app.dependency_overrides[get_pool] = lambda: pool
-    app.dependency_overrides[current_user] = lambda: AuthenticatedUser(
-        subject=subject, email=None
-    )
+    app.dependency_overrides[get_database] = lambda: database
+    app.dependency_overrides[current_user] = lambda: AuthenticatedUser(account_id=subject)
     try:
         transport = ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
@@ -331,7 +276,7 @@ async def test_active_report_limit_response_is_actionable_and_carries_code(
 
 
 async def test_error_responses_across_endpoints_never_leak_internal_identifiers(
-    pool, principal
+    database, principal
 ) -> None:
     """扫一批必然失败的端点，断言没有任何一条把内部标识送到用户面前。
 
@@ -341,10 +286,8 @@ async def test_error_responses_across_endpoints_never_leak_internal_identifiers(
 
     subject, _ = principal
     unknown_report = uuid4()
-    app.dependency_overrides[get_pool] = lambda: pool
-    app.dependency_overrides[current_user] = lambda: AuthenticatedUser(
-        subject=subject, email=None
-    )
+    app.dependency_overrides[get_database] = lambda: database
+    app.dependency_overrides[current_user] = lambda: AuthenticatedUser(account_id=subject)
     try:
         transport = ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
@@ -464,7 +407,7 @@ def _probe_url(path_template: str, unknown_id: str) -> str:
     return re.sub(r"\{[^}]+\}", unknown_id, path_template)
 
 
-async def test_all_write_endpoints_never_leak_internal_identifiers(pool, principal) -> None:
+async def test_all_write_endpoints_never_leak_internal_identifiers(database, principal) -> None:
     """自动探测**每一条**写入端点，覆盖面不靠人登记。
 
     守卫若只探测手写的 URL 清单，新链路会整条落在守卫之外。
@@ -474,10 +417,8 @@ async def test_all_write_endpoints_never_leak_internal_identifiers(pool, princip
 
     subject, _ = principal
     unknown_id = str(uuid4())
-    app.dependency_overrides[get_pool] = lambda: pool
-    app.dependency_overrides[current_user] = lambda: AuthenticatedUser(
-        subject=subject, email=None
-    )
+    app.dependency_overrides[get_database] = lambda: database
+    app.dependency_overrides[current_user] = lambda: AuthenticatedUser(account_id=subject)
     try:
         transport = ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:

@@ -1,6 +1,6 @@
+import { localApiFetch } from "./local-session";
 // ABOUTME: 产品使用观测的前端上报边界——页面到达与前端错误，失败静默不打扰用户。
 // ABOUTME: 只上报 screenId 与受控错误类型；错误消息与堆栈留在控制台，不发往服务端。
-import { API_BASE } from "./api";
 
 /** 与后端 ScreenId 枚举同集；新增页面须两侧同步。 */
 export type TelemetryScreenId =
@@ -25,14 +25,11 @@ export type FrontendErrorKind =
 async function post(reportId: string, path: string, body: unknown): Promise<void> {
   try {
     if (typeof window === "undefined") return;
-    const { accessToken } = await import("./supabase");
-    const token = await accessToken();
-    if (!token) return;
-    await fetch(
-      `${API_BASE}/api/reports/${encodeURIComponent(reportId)}/telemetry/${path}`,
+    await localApiFetch(
+      `/api/reports/${encodeURIComponent(reportId)}/telemetry/${path}`,
       {
         method: "POST",
-        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
         keepalive: true,
       },

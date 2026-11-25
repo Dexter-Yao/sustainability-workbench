@@ -1,5 +1,5 @@
 # ABOUTME: 整节生成账本纯函数测试——完整页面补丁、缺块失败和非目标页面保持不变。
-# ABOUTME: 数据库竞态与租约由本地 Supabase 集成测试覆盖；本文件不触发真实模型调用。
+# ABOUTME: SQLite 集成测试覆盖数据库竞态与租约；本文件不触发真实模型调用。
 from __future__ import annotations
 
 import pytest

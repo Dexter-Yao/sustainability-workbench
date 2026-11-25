@@ -5,10 +5,13 @@
 from __future__ import annotations
 
 import logging
+import sqlite3
 from typing import Literal
 from uuid import UUID
 
-import asyncpg
+
+from sustainability_desk.persistence.reports import append_report_event
+from sustainability_desk.persistence.sqlite_db import SQLiteDatabase
 
 logger = logging.getLogger(__name__)
 
@@ -62,64 +65,49 @@ def is_known_error_kind(kind: str) -> bool:
     return kind in _ERROR_KINDS
 
 
-async def record_page_reached(
-    pool: asyncpg.Pool, report_id: UUID, screen_id: str
+async def _record_event(
+    database: SQLiteDatabase,
+    report_id: UUID,
+    *,
+    actor: Literal["user", "system"],
+    event_type: str,
+    payload: dict[str, object],
 ) -> None:
-    """记录用户到达某页面。
+    try:
+        await database.write(lambda connection: append_report_event(
+            connection, report_id, actor=actor, event_type=event_type, payload=payload,
+        ))
+    except sqlite3.Error:
+        logger.exception("产品观测写入失败 event_type=%s report_id=%s", event_type, report_id)
 
-    产品端无第三方埋点；没有该事件时页面到达只能由保存动作反推，看不见"打开了但没填"。
-    观测失败不得影响用户操作，因此异常只记日志。
-    """
+
+async def record_page_reached(
+    database: SQLiteDatabase, report_id: UUID, screen_id: str
+) -> None:
+    """Record a known screen without making the product action depend on telemetry."""
     if not is_known_screen(screen_id):
         logger.warning("忽略未知 screenId 的页面到达事件")
         return
-    try:
-        await pool.execute(
-            "insert into report_events (report_id, actor, event_type, payload) "
-            "values ($1, 'user', 'page_reached', $2)",
-            report_id,
-            {"screenId": screen_id},
-        )
-    except Exception:
-        logger.exception("页面到达事件写入失败 report_id=%s", report_id)
+    await _record_event(database, report_id, actor="user", event_type="page_reached", payload={"screenId": screen_id})
 
 
 async def record_page_error(
-    pool: asyncpg.Pool, report_id: UUID, screen_id: str, kind: str
+    database: SQLiteDatabase, report_id: UUID, screen_id: str, kind: str
 ) -> None:
-    """记录前端错误的发生位置与类型。
-
-    只存 screenId 与受控 kind：错误消息与堆栈可能带出用户填写的企业信息，
-    诊断细节走浏览器控制台与运行日志，不进审计表。
-    """
+    """Record the screen and error category without browser messages or stacks."""
     if not is_known_screen(screen_id) or not is_known_error_kind(kind):
         logger.warning("忽略未知形态的前端错误事件")
         return
-    try:
-        await pool.execute(
-            "insert into report_events (report_id, actor, event_type, payload) "
-            "values ($1, 'user', 'page_error', $2)",
-            report_id,
-            {"screenId": screen_id, "kind": kind},
-        )
-    except Exception:
-        logger.exception("前端错误事件写入失败 report_id=%s", report_id)
+    await _record_event(
+        database, report_id, actor="user", event_type="page_error", payload={"screenId": screen_id, "kind": kind},
+    )
 
 
 async def record_export_blocked(
-    pool: asyncpg.Pool, report_id: UUID, issue_codes: tuple[str, ...]
+    database: SQLiteDatabase, report_id: UUID, issue_codes: tuple[str, ...]
 ) -> None:
-    """记录工作台导出被诊断闸拦截。
-
-    生成链路的 export_blocked 已有台账，工作台 `POST /api/export` 的 422 也须落台账，
-    否则这段漏斗不可见。只存稳定 issue code，不存 message——后者含报告正文片段。
-    """
-    try:
-        await pool.execute(
-            "insert into report_events (report_id, actor, event_type, payload) "
-            "values ($1, 'system', 'workbench_export_blocked', $2)",
-            report_id,
-            {"issueCodes": list(issue_codes), "issueCount": len(issue_codes)},
-        )
-    except Exception:
-        logger.exception("导出拦截事件写入失败 report_id=%s", report_id)
+    """Record diagnostic codes from a blocked export without report content."""
+    await _record_event(
+        database, report_id, actor="system", event_type="workbench_export_blocked",
+        payload={"issueCodes": list(issue_codes), "issueCount": len(issue_codes)},
+    )

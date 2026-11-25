@@ -19,13 +19,12 @@
   uv run --directory backend python ../scripts/dev/acceptance_data.py fill <评分模板.xlsx> <定量模板.xlsx>
       workbooks 的手动降级路径：把值填入从页面下载的模板，输出 *-已填写.xlsx。
 
-产出可直接在页面上传导入的合成语料；起停全栈见 scripts/dev/local-acceptance-stack.sh。
+产出可直接在页面上传导入的合成语料；启动见 SETUP.zh-CN.md。
 """
 from __future__ import annotations
 
 import datetime as _dt
 import shutil
-import os
 import sys
 from pathlib import Path
 
@@ -238,30 +237,8 @@ def cmd_fill(scoring_path: Path, quant_path: Path) -> None:
     print(f"✓ 定量表：填入 {valued} 项数值，其余 {placeholder} 项标记「尚未收集」→ {out}")
 
 
-API_BASE = "http://localhost:8010"
-ACCOUNT_EMAIL = "internal-automation@example.com"
-TEMPLATE_ROUTES = {
-    "02-重要性评分表": "assessment/template",
-    "03-ESG定量信息": "quantitative-metrics/template",
-}
-
-
-def _http_json(url: str, headers: dict[str, str] | None = None, payload: dict | None = None) -> dict:
-    import json
-    import urllib.request
-
-    request = urllib.request.Request(
-        url,
-        data=json.dumps(payload).encode() if payload is not None else None,
-        headers={"Content-Type": "application/json", **(headers or {})},
-        method="POST" if payload is not None else "GET",
-    )
-    with urllib.request.urlopen(request, timeout=30) as response:
-        return json.loads(response.read())
-
-
 def cmd_workbooks(report_id: str | None) -> None:
-    """按「照 01-基本信息.md 填完后」的预期报告状态本地生成两份已填模板；只读 API 取 reportId。"""
+    """Build filled workbook fixtures for the explicitly named synthetic report."""
     sys.path.insert(0, str(REPO_ROOT / "backend" / "src"))
     from sustainability_desk.assets.quantitative_template import create_quantitative_template
     from sustainability_desk.assets.scoring_template import create_scoring_template
@@ -272,27 +249,7 @@ def cmd_workbooks(report_id: str | None) -> None:
     from sustainability_desk.contract.structured_inputs import StructuredInputContext
 
     if report_id is None:
-        # 口令只经环境变量注入单次进程：公开仓库不预设 macOS Keychain，也不落文件、不进日志。
-        password = os.environ.get("SUSTAINABILITY_DESK_ACCEPTANCE_PASSWORD", "").strip()
-        if not password:
-            raise SystemExit(
-                "✗ 缺少 SUSTAINABILITY_DESK_ACCEPTANCE_PASSWORD；"
-                "请设置该环境变量为验收账号口令后重试"
-            )
-        runtime = _http_json(f"{API_BASE}/api/runtime/client-config")
-        token_payload = _http_json(
-            f"{runtime['supabase_url']}/auth/v1/token?grant_type=password",
-            headers={"apikey": runtime["supabase_anon_key"]},
-            payload={"email": ACCOUNT_EMAIL, "password": password},
-        )
-        bearer = {"Authorization": f"Bearer {token_payload['access_token']}"}
-        reports = _http_json(f"{API_BASE}/api/reports", headers=bearer)["reports"]
-        active = [r for r in reports if r["status"] == "active"]
-        if not active:
-            raise SystemExit("✗ 当前账号没有 active 报告；请先在页面新建一份")
-        chosen = max(active, key=lambda r: r["created_at"])
-        report_id = chosen["id"]
-        print(f"· 目标报告: {chosen.get('title') or report_id}（created_at 最新的 active 报告，只读取 id）")
+        raise SystemExit("请提供合成验收报告的 --report-id")
 
     # 预期状态 = fixture 的基本信息（与 01-基本信息.md 同源）；用户照文档填写后服务端指纹与此一致。
     inputs = _load_yaml(REPORT_INPUTS)

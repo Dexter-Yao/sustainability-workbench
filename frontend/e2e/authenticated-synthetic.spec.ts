@@ -1,6 +1,6 @@
 // ABOUTME: 登录态合成报告只读链路骨架，验证报告入口及可选资料工作区，不创建或修改数据。
 // ABOUTME: SUSTAINABILITY_DESK_E2E_SYNTHETIC_REPORT_ID 只允许指向专用合成报告；请求守卫阻断全部业务写入。
-import { expect, test } from "@playwright/test";
+import { expect, test } from "./authenticated-fixture";
 import { zhHans } from "../lib/i18n/zh-Hans";
 
 import { guardBusinessWrites } from "./request-safety";

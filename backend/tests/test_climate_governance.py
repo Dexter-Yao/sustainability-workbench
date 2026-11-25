@@ -76,7 +76,7 @@ def test_prompt_config_includes_climate_block_identity_only():
     from sustainability_desk.api.auth import AuthenticatedUser
 
     # 该端点要求登录；此处只验证投影内容，身份取一个已验证主体即可。
-    cfg = prompt_config(AuthenticatedUser(subject=uuid4(), email=None))
+    cfg = prompt_config(AuthenticatedUser(account_id=uuid4()))
     blocks = {b["id"]: b for b in cfg["blocks"]}
     # 该端点无包参数：它按设计投影账户级默认包，而默认包随目标市场变动（气候治理块在
     # sse_zh_hans 叫 climate.gov_structure，在 hkex 两包叫 climate.gov_oversight）。

@@ -1,10 +1,10 @@
 # ABOUTME: 规划端点 /api/plan 单测——完整适用评分清单驱动议题章节装配 + 议题诊断。
 # ABOUTME: 集成真实 contract + topic_sections；materiality 不再过滤正文议题。
 from fastapi.testclient import TestClient
-from datetime import datetime, timezone
-from uuid import uuid4
+import pytest
 
-from sustainability_desk.api.app import ContractUpgradeRequiredError, app, plan_report
+from sustainability_desk.api.app import ContractUpgradeRequiredError, plan_report
+from sqlite_test_support import create_report, make_unit_app
 from sustainability_desk.api.auth import AuthenticatedUser, current_user
 from sustainability_desk.contract.contract_version import contract_version
 from sustainability_desk.contract.models import (
@@ -249,67 +249,22 @@ def test_plan_requires_explicit_contract_upgrade_for_pinned_report():
     assert plan_report(_report_with_topics(), expected_contract_version=contract_version(SSE_PACKAGE), package=SSE_PACKAGE)["report"].assessment is not None
 
 
-def test_plan_endpoint_returns_machine_readable_upgrade_required_response():
+@pytest.mark.asyncio
+async def test_plan_endpoint_returns_machine_readable_upgrade_required_response(database, workbench):
     """浏览器恢复链能稳定区分版本冲突，不能把 409 当作普通 plan 失败。"""
-    subject, account_id, report_id, grant_id = uuid4(), uuid4(), uuid4(), uuid4()
-
-    class Pool:
-        async def fetchrow(self, query, *_args):
-            if "from account_identities" in query:
-                now = datetime.now(timezone.utc)
-                return {
-                    "account_id": account_id,
-                    "email": "test@example.edu.cn",
-                    "phone": None,
-                    "organization_name": None,
-                    "wechat_id": None,
-                    "status": "active",
-                    "registered_at": now,
-                    "last_active_at": now,
-                    "grant_id": grant_id,
-                    "profile_id": "local_single_user@1",
-                    "starts_at": now,
-                    "ends_at": None,
-                    "onboarding_seen": [],
-                }
-            if "from report_states" in query:
-                return {
-                    "report_id": report_id,
-                    "state": {"version": 4},
-                    "state_seq": 1,
-                    "contract_version": contract_version(SSE_PACKAGE),
-                }
-            if "from reports" in query:
-                now = datetime.now(timezone.utc)
-                return {
-                    "id": report_id,
-                    "title": "test",
-                    "report_type": "lightweight",
-                    "report_profile_id": "sse_zh_hans@1",
-                    "data_classification": "customer",
-                    "created_under_profile_id": "local_single_user@1",
-                    "contract_version": contract_version(SSE_PACKAGE),
-                    "status": "active",
-                    "created_at": now,
-                    "updated_at": now,
-                }
-            raise AssertionError(query)
-
-    previous = getattr(app.state, "db_pool", None)
-    app.state.db_pool = Pool()
-    app.dependency_overrides[current_user] = lambda: AuthenticatedUser(subject=subject, email=None)
-    try:
-        response = TestClient(app).post(
-            "/api/plan",
-            json={
-                "report_id": str(report_id),
-                "report": _report_with_topics().model_dump(mode="json"),
-                "expected_contract_version": "cv-outdated",
-            },
-        )
-    finally:
-        app.dependency_overrides.clear()
-        app.state.db_pool = previous
+    account_id = workbench[1].account_id
+    report = await create_report(database, account_id)
+    app = make_unit_app()
+    app.state.database = database
+    app.dependency_overrides[current_user] = lambda: AuthenticatedUser(account_id=account_id)
+    response = TestClient(app).post(
+        "/api/plan",
+        json={
+            "report_id": str(report.id),
+            "report": _report_with_topics().model_dump(mode="json"),
+            "expected_contract_version": "cv-outdated",
+        },
+    )
 
     assert response.status_code == 409
     assert response.json() == {

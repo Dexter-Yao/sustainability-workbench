@@ -1,5 +1,5 @@
 // ABOUTME: 应用级共享状态：运行时 Report + 提示词配置，跨报告准备流程与工作台共享。
-// ABOUTME: Supabase 已配置时走服务端快照（登录门禁 + 乐观锁），未配置时保留 localStorage 开发模式；两种模式共用同一 parse/apply 边界。
+// ABOUTME(en): All report writes go to the authenticated workbench state with optimistic concurrency.
 // ABOUTME: 加载 effect 依赖 isReportlessRoute（非 pathname）避免报告路由间导航整树重载；4 请求并行、定量指标目录按 reportId 缓存；loadWarning/conflictNotice 承载非阻断告警。
 // ABOUTME: contract_upgrade_required 投影为独立可操作状态（说明 + 返回列表 + 已生成产物下载入口），不并入通用加载失败红字。
 // ABOUTME: 「新建报告」点击即创建服务端报告（lib/report-create），本 Provider 只服务已选定报告的上下文；无报告一律回报告列表。
@@ -33,7 +33,7 @@ import { loadReportTemplate } from "./report-template";
 import { industryDisplay } from "./industry-catalog";
 import { isFieldValueAllowed } from "./input-validation";
 import { projectQuantitativeMetricRows } from "./quantitative-metrics";
-import { applyReportInputDefaults, withReportPeriodDefaults } from "./report-input-guidance";
+import { withReportPeriodDefaults } from "./report-input-guidance";
 import { LocaleDerivation } from "./i18n/locale-derivation";
 import { useT } from "./i18n/locale-context";
 import { restoreRuntimeReport } from "./runtime-report";
@@ -51,14 +51,9 @@ import type { ServerReportState } from "./report-store";
 import {
   applyStoredStateToTemplate,
   buildStoredReportStatePayload,
-  parseLocalStoredReportState,
   parseStoredReportState,
-  reportToStoredReportState,
-  serializeStoredReportState,
   type StoredReportStateV4,
 } from "./stored-report-state";
-
-const STORE_KEY = "sustainability-desk:report";
 
 // 不依赖报告上下文的账户路由：登录与报告列表直接渲染子树。
 const REPORTLESS_ROUTES = new Set([
@@ -229,7 +224,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const account = useAccount();
   const router = useRouter();
   const pathname = usePathname();
-  const serverMode = auth.configured;
   const [report, setReportState] = useState<Report | null>(null);
   const [config, setConfig] = useState<PromptConfig | null>(null);
   const [configError, setConfigError] = useState<string | null>(null);
@@ -277,13 +271,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
     ? loadedReportCapabilities
     : null;
 
-  // 两个 effect 只关心"是否已登录"这一布尔事实；绝不能以 session 对象引用为依赖——
-  // supabase 认证事件（token 刷新、窗口聚焦校验）会频繁换新引用，会导致键入过程中整树反复重载。
   const hasSession = Boolean(auth.session);
 
   // 服务端模式门禁：未登录去登录页；已登录但未选报告去报告列表。
   useEffect(() => {
-    if (!serverMode || auth.loading) return;
+    if (auth.loading) return;
     if (!hasSession) {
       if (!PUBLIC_ACCOUNT_ROUTES.has(pathname)) router.replace("/login");
       return;
@@ -297,16 +289,16 @@ export function AppProvider({ children }: { children: ReactNode }) {
     if (!activeReportId && !REPORTLESS_ROUTES.has(pathname)) {
       router.replace("/reports");
     }
-  }, [serverMode, auth.loading, hasSession, account.loading, account.snapshot, account.error, activeReportId, pathname, router]);
+  }, [auth.loading, hasSession, account.loading, account.snapshot, account.error, activeReportId, pathname, router]);
 
   const isReportlessRoute = REPORTLESS_ROUTES.has(pathname);
 
   useEffect(() => {
     // 无报告上下文的路由拥有独立 API 投影，不加载报告正文 state。
     if (isReportlessRoute) return;
-    if (serverMode && (!hasSession || account.loading || !accountId)) return;
-    if (serverMode && !activeReportId) return;
-    const reportIdForLoad = serverMode ? activeReportId : null;
+    if (!hasSession || account.loading || !accountId) return;
+    if (!activeReportId) return;
+    const reportIdForLoad = activeReportId;
     let cancelled = false;
     const load = async () => {
       await Promise.resolve();
@@ -325,8 +317,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       // 各请求互不依赖输入，按现有分支顺序（合同 → 服务端状态/本地快照 → 定量投影 → 配置）处理结果，不改变错误语义。
       const [templateResult, serverStateResult, catalogResult, promptConfigResult] = await Promise.allSettled([
         loadReportTemplate(),
-        serverMode && activeReportId ? getReportState(activeReportId) : Promise.resolve(null),
-        reportIdForLoad ? cachedQuantitativeCatalog(reportIdForLoad) : Promise.resolve(null),
+        getReportState(reportIdForLoad),
+        cachedQuantitativeCatalog(reportIdForLoad),
         fetchPromptConfig(),
       ]);
       if (cancelled) return;
@@ -342,73 +334,55 @@ export function AppProvider({ children }: { children: ReactNode }) {
       const template = templateResult.value;
 
       let r: Report | null = null;
-      if (serverMode && activeReportId) {
-        if (serverStateResult.status === "rejected") {
-          const error = serverStateResult.reason;
-          if (error instanceof ContractUpgradeRequiredError) {
-            setConfigError(error.message);
-            setLoadedReportId(reportIdForLoad);
-            setLoaded(true);
-            return;
-          }
-          if (error instanceof ReportNotFoundError) {
-            if (accountId) setCurrentReportId(accountId, null);
-            router.replace("/reports");
-            return;
-          }
-          console.error("Report state load failed", error);
-          if (error instanceof ContractUpgradeRequiredError) {
-            setContractUpgradeNotice(error.message);
-          } else {
-            setConfigError(t.appContext.errorReportLoad);
-          }
+      if (serverStateResult.status === "rejected") {
+        const error = serverStateResult.reason;
+        if (error instanceof ContractUpgradeRequiredError) {
+          setConfigError(error.message);
           setLoadedReportId(reportIdForLoad);
           setLoaded(true);
           return;
         }
-        const server = serverStateResult.value;
-        if (!server) return;
-        try {
-          stateSeq.current = server.state_seq;
-          setActiveContractVersion(server.contract_version);
-          setLoadedReportCapabilities(server.capabilities);
-          setCapabilitiesReportId(activeReportId);
-          const serverState = parseStoredReportState(JSON.stringify(server.state));
-          authoritativeBaseline.current = serverState;
-          r = await restoreRuntimeReport(
-            template,
-            serverState,
-            server.contract_version,
-            activeReportId,
-          );
-          if (cancelled) return;
-        } catch (error) {
-          console.error("Report state load failed", error);
-          if (error instanceof ContractUpgradeRequiredError) {
-            setContractUpgradeNotice(error.message);
-          } else {
-            setConfigError(t.appContext.errorReportLoad);
-          }
-          setLoadedReportId(reportIdForLoad);
-          setLoaded(true);
+        if (error instanceof ReportNotFoundError) {
+          if (accountId) setCurrentReportId(accountId, null);
+          router.replace("/reports");
           return;
         }
-      } else {
-        const raw = window.localStorage.getItem(STORE_KEY);
-        const localSnapshot = raw === null
-          ? { state: reportToStoredReportState(applyReportInputDefaults(template)), discardedObsoleteVersion: false }
-          : parseLocalStoredReportState(raw);
-        let state = localSnapshot.state;
-        if (localSnapshot.discardedObsoleteVersion) {
-          window.localStorage.removeItem(STORE_KEY);
-          // 非阻断告知（design.md §4.0.1 禁 window.alert）：走 loadWarning 横幅，与其他加载告警同位。
-          setLoadWarning(t.appContext.warnStaleLocalSnapshot);
-          state = reportToStoredReportState(applyReportInputDefaults(template));
+        console.error("Report state load failed", error);
+        if (error instanceof ContractUpgradeRequiredError) {
+          setContractUpgradeNotice(error.message);
+        } else {
+          setConfigError(t.appContext.errorReportLoad);
         }
-        if (!state) throw new Error("本地报告状态重建失败");
-        r = await restoreRuntimeReport(template, state);
-        const nextRaw = serializeStoredReportState(r);
-        if (nextRaw !== raw) window.localStorage.setItem(STORE_KEY, nextRaw);
+        setLoadedReportId(reportIdForLoad);
+        setLoaded(true);
+        return;
+      }
+      const server = serverStateResult.value;
+      if (!server) return;
+      try {
+        stateSeq.current = server.state_seq;
+        setActiveContractVersion(server.contract_version);
+        setLoadedReportCapabilities(server.capabilities);
+        setCapabilitiesReportId(activeReportId);
+        const serverState = parseStoredReportState(JSON.stringify(server.state));
+        authoritativeBaseline.current = serverState;
+        r = await restoreRuntimeReport(
+          template,
+          serverState,
+          server.contract_version,
+          activeReportId,
+        );
+        if (cancelled) return;
+      } catch (error) {
+        console.error("Report state load failed", error);
+        if (error instanceof ContractUpgradeRequiredError) {
+          setContractUpgradeNotice(error.message);
+        } else {
+          setConfigError(t.appContext.errorReportLoad);
+        }
+        setLoadedReportId(reportIdForLoad);
+        setLoaded(true);
+        return;
       }
       if (r) {
         if (catalogResult.status === "fulfilled" && catalogResult.value) {
@@ -442,7 +416,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     return () => {
       cancelled = true;
     };
-  }, [serverMode, hasSession, account.loading, accountId, activeReportId, isReportlessRoute, router, t]);
+  }, [hasSession, account.loading, accountId, activeReportId, isReportlessRoute, router, t]);
 
   // 防抖持久化：report 变更统一投影成 StoredReportStateV4；服务端模式走乐观锁，
   // 409 时暂停自动保存并保留本页修改，等待用户显式确认后才以服务端为准重载。
@@ -451,7 +425,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       !loaded ||
       !report ||
       conflictPaused.current ||
-      (serverMode && loadedReportId !== activeReportId)
+      loadedReportId !== activeReportId
     ) return;
     if (firstSave.current) {
       firstSave.current = false;
@@ -461,49 +435,36 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setSaveError(null);
     if (saveTimer.current) clearTimeout(saveTimer.current);
     saveTimer.current = setTimeout(() => {
-      if (serverMode && !activeReportId) {
+      if (!activeReportId) {
         // 服务端模式必有已选定报告（建报即建 + 无报告门禁）；此分支只是防御性收尾。
         setSaving(false);
         return;
       }
-      if (serverMode && activeReportId) {
-        void (async () => {
-          try {
-            const snapshot = buildStoredReportStatePayload(report, authoritativeBaseline.current);
-            stateSeq.current = await putReportState(activeReportId, JSON.parse(JSON.stringify(snapshot)), stateSeq.current);
-            authoritativeBaseline.current = snapshot;
-            setSavedAt(Date.now());
-            setSessionExpired(false);
-          } catch (error) {
-            if (error instanceof StateConflictError) {
-              conflictPaused.current = true;
-              setConflictPending(true);
-              setConflictNotice(t.appContext.conflictNotice);
-            } else if (isSessionExpired(error)) {
-              setSessionExpired(true);
-            } else {
-              console.error("Report auto-save failed", error);
-              console.error("Autosave failed", error);
-              setSaveError(t.appContext.errorAutosave);
-            }
-          } finally {
-            setSaving(false);
+      void (async () => {
+        try {
+          const snapshot = buildStoredReportStatePayload(report, authoritativeBaseline.current);
+          stateSeq.current = await putReportState(activeReportId, JSON.parse(JSON.stringify(snapshot)), stateSeq.current);
+          authoritativeBaseline.current = snapshot;
+          setSavedAt(Date.now());
+          setSessionExpired(false);
+        } catch (error) {
+          if (error instanceof StateConflictError) {
+            conflictPaused.current = true;
+            setConflictPending(true);
+            setConflictNotice(t.appContext.conflictNotice);
+          } else if (isSessionExpired(error)) {
+            setSessionExpired(true);
+          } else {
+            console.error("Report auto-save failed", error);
+            console.error("Autosave failed", error);
+            setSaveError(t.appContext.errorAutosave);
           }
-        })();
-        return;
-      }
-      try {
-        window.localStorage.setItem(STORE_KEY, serializeStoredReportState(report));
-        setSavedAt(Date.now());
-        setSaveError(null);
-      } catch (error) {
-        console.error("Local report auto-save failed", error);
-        setSaveError(t.appContext.errorLocalPersist);
-      } finally {
-        setSaving(false);
-      }
+        } finally {
+          setSaving(false);
+        }
+      })();
     }, 1000);
-  }, [report, loaded, loadedReportId, serverMode, activeReportId, accountId, saveRetryToken, t]);
+  }, [report, loaded, loadedReportId, activeReportId, accountId, saveRetryToken, t]);
 
   useEffect(
     () => () => {
@@ -725,7 +686,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const applyPlan = useCallback(async (
     confirmDrop?: (dropped: string[]) => Promise<boolean>,
   ) => {
-    if (!report || (serverMode && !activeReportId)) return null;
+    if (!report || !activeReportId) return null;
     const result = await plan(report, activeContractVersion ?? undefined, activeReportId ?? undefined);
     if (result.dropped.length) {
       const confirmed = confirmDrop ? await confirmDrop(result.dropped) : false;
@@ -736,7 +697,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     const baseline = authoritativeBaseline.current;
     setReportState(baseline ? applyStoredStateToTemplate(result.report, baseline) : result.report);
     return { added: result.added, dropped: result.dropped };
-  }, [report, serverMode, activeReportId, activeContractVersion]);
+  }, [report, activeReportId, activeContractVersion]);
 
   const value = useMemo<AppCtx | null>(() => {
     if (!report || !config) return null;
@@ -796,16 +757,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
     dismissConflictNotice,
   ]);
 
-  // 认证初始化真实故障（非"环境未配置"降级）：不得静默退化为本地开发模式，必须显式报错。
-  if (auth.authError) return <ConfigError message={t.appContext.errorAuthInit} />;
   // 登录页与报告列表页不依赖报告上下文，直接渲染；其余路由等待门禁与加载完成。
   if (REPORTLESS_ROUTES.has(pathname)) return <>{children}</>;
-  if (serverMode && (auth.loading || account.loading || !auth.session)) return <Loading />;
+  if (auth.loading || account.loading || !auth.session) return <Loading />;
   // 未选定报告：门禁 effect 即将重定向 /reports，先渲染加载占位。
-  if (serverMode && !activeReportId) return <Loading />;
-  if (serverMode && account.error) return <ConfigError message={account.error} />;
-  if (serverMode && !account.snapshot) return <Loading text={t.appContext.loadingAccount} />;
-  if (!loaded || (serverMode && loadedReportId !== activeReportId)) {
+  if (!activeReportId) return <Loading />;
+  if (account.error) return <ConfigError message={account.error} />;
+  if (!account.snapshot) return <Loading text={t.appContext.loadingAccount} />;
+  if (!loaded || loadedReportId !== activeReportId) {
     return <Loading text={t.appContext.loadingCurrentReport} />;
   }
   if (contractUpgradeNotice) return <ContractUpgradeScreen message={contractUpgradeNotice} />;

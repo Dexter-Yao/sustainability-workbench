@@ -2,7 +2,7 @@
 // ABOUTME: 除「新建报告」外沿用 request-safety 守卫阻断业务写入；产出 PNG，不做断言式视觉比对。
 import { mkdirSync } from "node:fs";
 
-import { expect, test } from "@playwright/test";
+import { expect, test } from "./authenticated-fixture";
 
 import { isAuthenticationRequest, isReadOnlyRequest } from "./request-safety";
 

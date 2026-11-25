@@ -216,7 +216,7 @@ export default function ReportListPage() {
   const t = useT();
   const { locale } = useLocale();
   const router = useRouter();
-  const { session, loading, configured, signOut } = useAuth();
+  const { session, loading, signOut } = useAuth();
   const { snapshot: account, loading: accountLoading } = useAccount();
   const [reports, setReports] = useState<ReportSummary[] | null>(null);
   const [rowFacts, setRowFacts] = useState<Record<string, ReportRowFacts>>({});
@@ -264,13 +264,12 @@ export default function ReportListPage() {
   }, [router, signOut, t.reportList.errorListLoad, t.reportList.errorSessionExpired]);
 
   useEffect(() => {
-    if (!configured) return;
     if (!loading && !session) {
       router.replace("/login");
       return;
     }
     if (session) void Promise.resolve().then(refresh);
-  }, [configured, loading, session, router, refresh]);
+  }, [loading, session, router, refresh]);
 
   // 「新建报告」点击即创建服务端报告，不存在本地草稿模式：
   // 创建成功后设当前报告指针并进入分步流第一步；失败原样呈现原因，不静默。
@@ -412,16 +411,6 @@ export default function ReportListPage() {
     },
     t,
   );
-
-  if (!configured) {
-    return (
-      <main data-screen-id="report-list" data-screen-label="报告列表" style={{ padding: 24 }}>
-        <p style={{ fontSize: "var(--text-body-size)", color: "var(--muted-foreground)" }}>
-          {t.reportList.authUnconfigured}
-        </p>
-      </main>
-    );
-  }
 
   const emptyState = reports !== null && activeReports.length === 0;
 

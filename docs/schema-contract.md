@@ -37,7 +37,7 @@
 | 准则要求覆盖审定（人工审定的承载处置） | `backend/data/knowledge_packages/<package_id>/standard_disclosure_requirement_coverage.yaml` |
 | 报告级披露义务（指南第一号结构性与流程性义务） | `backend/data/knowledge_packages/<package_id>/report_level_disclosure_obligations.yaml` |
 | 准则披露覆盖判定 | `backend/src/sustainability_desk/contract/disclosure_coverage.py` |
-| 持久化数据合同 | `supabase/migrations/` 下的单份基线 |
+| 持久化数据合同 | `backend/src/sustainability_desk/persistence/sqlite_workbench.py` 安装并校验本机数据库 |
 | 资料工作区领域合同与报告写入适配 | `backend/src/sustainability_desk/material/intake/`、`backend/src/sustainability_desk/material/input_adapter.py` |
 | Account、权益与报告范围合同 | `docs/account-system.md` |
 | 契约版本标识 | `backend/src/sustainability_desk/contract/contract_version.py` |
@@ -513,7 +513,9 @@ locator、字符 offset、数组索引和未知字段均在协议边界 fail clo
 
 ## 持久化数据合同
 
-持久化层（本地 `supabase start` 的 Supabase 栈）存用户状态与审计证据，不存契约结构；DDL 事实源是 `supabase/migrations/`。
+独立版在 SQLite 保存用户状态、证据与审计，契约结构由知识包负责。启动在同一个写事务中初始化账户、报告、队列及领域表。数据库标记和版本由 `backend/src/sustainability_desk/persistence/sqlite_workbench.py` 检查。资料与附属表在 `backend/src/sustainability_desk/persistence/workbench_schema.sql` 声明。原件与交付文件见[安装说明](../SETUP.zh-CN.md)。
+
+`worker_runs` 统一保存资料和报告生成任务的状态、租约、尝试次数。各任务的领域资料独立保存冻结输入、检查点、结果和收据。写事务用 `BEGIN IMMEDIATE` 同时核验归属、租约、资料版本和当前报告序号。报告正文、生成修订、产物引用和审计同时提交。模型执行及文件渲染在事务外，读取时校验 Word 文件内容指纹。
 
 账户、Grant、Profile、报告所有权与整节生成账本的长期语义统一由 `docs/account-system.md` 承载；本文只记录结构化 Report 状态与内容 schema 的边界。
 
@@ -530,8 +532,8 @@ locator、字符 offset、数组索引和未知字段均在协议边界 fail clo
   不得出现在任何用户可见文本里——包括错误响应，也包括 200 响应中的失败原因字段
   （`error_message`、`parse_failure_reason` 与 `MaterialProcessingError.reason` 同属用户文案）。
   异常消息一旦成为用户文案，任何人日后往异常里加个标识符即造成泄露（典型形态：`detail=str(exc)` 把
-  携带账户 id 的异常消息透传成界面提示；认证上游原始响应体经密码分支透传；存储与数据库故障文本经
-  资料失败原因投影）。低结构的上游响应必须在入口解析成领域事实（如「密码强度不足」），下游据类型
+  携带账户 id 的异常消息透传成界面提示；存储与数据库故障文本经
+  资料失败原因投影）。低结构的上游响应必须在入口解析成领域事实，下游据类型
   分支，不得对错误文本做子串匹配。
   框架默认错误响应同受此约束：FastAPI 的 `RequestValidationError` 默认返回
   `[{loc, msg, input, ctx}]`，其中 `input` 回显用户刚提交的字段值、`loc` 暴露服务端模型结构、
@@ -557,9 +559,9 @@ Report Revision、Artifact 和追加式事件各自保存自己的事实；不�
 - HTTP 公共投影由后端 Pydantic response model 单点定义，并导出 JSON Schema、TypeScript 与浏览器
   运行时 parser。统一文件入口、准备总览页、报告生成进度和 Artifact 下载不得由 URL 或浏览器本地状态
   推断文件议题、运行阶段或成功状态；`/materials/profile` 与 `/materials/topics/*` 不再承担分类 owner。
-- 私有 `materials` Storage bucket 只保存原文件。对象路径和短时签名 URL 是存储边界数据，不进入模型
+- 本机 `objects/materials` 只保存原件。对象路径属于存储边界，不进入模型
   上下文或审阅包。普通“移出报告”只改变 binding；`POST .../remove` 与 `POST .../restore` 不物理删除
-  Storage 对象。永久隐私删除必须未来另设明确授权、级联失效与存储审计合同。
+  本机文件。永久隐私删除必须未来另设明确授权、级联失效与存储审计合同。
 - 轻量版报告 lineage 保持「来源 revision → FileDossier（含 FileMaterial）→ BlockMaterialDecision →
 Block revision → Artifact」。用户结构化输入走自己的事实分支，在 Block 上汇合；不得把 File Agent 内容
 改写为 Mapping 事实，也不得先写成用户答案。资料表、对象路径、完整 provenance、Prompt、成本和 debug 不得成为正文生成旁路。
@@ -582,10 +584,8 @@ Block revision → Artifact」。用户结构化输入走自己的事实分支�
   任务状态由服务端迁移，模型只能提交 typed proposal，不能自行决定持久化状态、权限或报告生成。
 - 契约（章节树、议题合同、准则要求、提示词配置）保持后端 YAML SSOT；`reports.contract_version` 建报时钉住 `contract_version()` 内容摘要（`cv-<12hex>`），契约文件任何变更自动产生新版本，契约升级须是显式操作。恢复运行时 Report 的固定链路为「当前模板 + 状态事实 → `/api/plan` 装配动态章节 → 按稳定 key 回填状态 → 重建定量指标投影」；请求携带已钉住版本，不一致时 `/api/plan` 返回 `409 contract_upgrade_required`，不得静默升级或迁移。
 - `report_events` 是只追加操作审计流水。`generation_runs` 是产品生成任务的可变聚合投影：任务开始插入 `running`，结束在 `finally` 更新为 `succeeded/failed`，并从本任务的 `model_invocation` 事件聚合调用、token、耗时与传输尝试；该数据库投影不保存 prompt、模型正文、用户资料或认证主体，完整调用内容由权限受限的 AI 观测 JSONL 单独持有，账户归属只通过 `reports.account_id` 推导。
-- 报告级生成事件合同 `sustainability_desk.report_generation.v1` 的 `event_type` 含 `export_blocked`：生成成功提交前对新报告状态跑与工作台「导出前检查」同一道 `diagnose`，存在阻断级问题时正文与 revision 照常保存，但本次不产出任何用户可见交付物（`_validate_completion` 拒绝携带 artifact），并追加 `action_required` 的 `export_blocked` 事件，阻断明细以 `blocking_issues` 列入事件 payload，引导用户补齐输入后重新生成并导出正式稿；无阻断时照常写入三类交付物并发 `artifacts_ready`（迁移 `20260804000001_generation_export_blocked_event.sql` 扩展事件枚举）。
+- 报告级生成事件合同 `sustainability_desk.report_generation.v1` 的 `event_type` 含 `export_blocked`：生成成功提交前对新报告状态跑与工作台「导出前检查」同一道 `diagnose`，存在阻断级问题时正文与 revision 照常保存，但本次不产出任何用户可见交付物（`_validate_completion` 拒绝携带 artifact），并追加 `action_required` 的 `export_blocked` 事件。修订保留阻断明细，用户根据提示完成输入后可重新生成。无阻断时写入三类交付物并发 `artifacts_ready`。
 - `section_regeneration_batches.input_fingerprint` 冻结该次完整成功生成实际消费的页面 `ModelContext` 集合指纹。当前输入与最近成功批次指纹不一致时，正文标为 stale 但保持可见且不自动重写；只有用户显式成功重写才替换正文并按既有规则计入额度，失败、检查新鲜度或路径切换均不计数。
 - `report_events` 由服务端写入，但**不止业务动作**：除建报、保存、归档、生成、导出等业务事件外，还包含**前端产品遥测**（`page_reached` / `page_error`，`persistence/product_telemetry.py`，以 `actor='user'` 落库，由浏览器 POST 触发）与 `/api/export` 导出闸的 `workbench_export_blocked`（事件名沿用旧称，与生成侧 `export_blocked` 是两回事）。遥测事件不是业务审计事实，消费审计流水时须按 `event_type` 过滤，不要把它们当成用户业务动作。注意 `event_type` **无 CHECK 约束**（仅 `actor` 受约束为 `user|system|llm`），值域会持续增长，本行的枚举是当前快照而非封闭清单。正文生成成功或用户编辑后的有效内容统一为 `ready`；不存在段落、表格行或整表的“采纳”状态与客户端采纳事件。
-- 导出存档：`/api/export?report_id=` 成功导出后，docx 以 `exports/{report_id}/{utc时间戳}.docx` 上传 exports 桶，`report_exported` 事件携带 sha256 指纹与字节数；上传失败不阻断下载但事件仍落库（`archived=false`）。
-- Account 权益、报告类型和 `section_regeneration_batches` 的配额语义只在 `docs/account-system.md` 定义；本文不得复制 Profile 数值或授权流程。
-- 浏览器认证客户端只负责邮箱密码登录、会话刷新和退出（`lib/password-auth.ts`）；业务数据统一经 FastAPI。`anon`、`authenticated` 没有业务表直接写权限；业务表继续开启 Account 范围 RLS 作为纵深防御，FastAPI 以仅存于服务端的 service role 访问且应用层必须断言 Account 与 Report 所有权。
-- 认证：本机 Supabase 认证栈签发的 JWT。后端 `api/auth.py` 对 ES256/RS256 使用 JWKS 公钥校验，对 HS256 使用共享密钥校验，并从合法 claims 解析 `user_id`；配置由 `persistence/settings.py`（`SUSTAINABILITY_DESK_*` 环境变量）承载，未配置时持久化端点 503。
+- `/api/export?report_id=` 将成功的 Word 文件存入本机 `objects/exports`。审计记录内容指纹和字节数，文件存储失败时允许下载并记录 `archived=false`。
+- 账户能力、报告范围、启动授权和整节生成额度见[账户文档](./account-system.md)。

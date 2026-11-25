@@ -4,12 +4,14 @@
 # ABOUTME(en): Internal audit artifacts are structurally excluded in the service; no Storage refs or failure codes leak.
 from __future__ import annotations
 
+import sqlite3
+
 from dataclasses import dataclass
 from hashlib import sha256
 from typing import Protocol
 from uuid import UUID
 
-import asyncpg
+from sustainability_desk.persistence.sqlite_db import SQLiteDatabase
 
 from sustainability_desk.block_provenance import load_report_block_provenance
 from sustainability_desk.contract.block_provenance import ReportBlockProvenanceProjection
@@ -97,8 +99,8 @@ def _summary(
 def _projection(
     *,
     run: generations_dal.ReportGenerationRunRecord,
-    events: tuple[asyncpg.Record, ...],
-    artifacts: tuple[asyncpg.Record, ...],
+    events: tuple[sqlite3.Row, ...],
+    artifacts: tuple[sqlite3.Row, ...],
     workbench_enabled: bool,
     allowed_artifact_kinds: frozenset[str],
 ) -> ReportGenerationProjection:
@@ -164,7 +166,7 @@ class LightweightReportGenerationService:
     def __init__(
         self,
         *,
-        pool: asyncpg.Pool,
+        database: SQLiteDatabase,
         account_id: UUID,
         report_id: UUID,
         workbench_enabled: bool,
@@ -172,7 +174,7 @@ class LightweightReportGenerationService:
         artifact_reader: ReportGenerationArtifactReader,
         allowed_artifact_kinds: frozenset[str] = PUBLIC_ARTIFACT_KINDS,
     ) -> None:
-        self._pool = pool
+        self._database = database
         self._account_id = account_id
         self._report_id = report_id
         self._workbench_enabled = workbench_enabled
@@ -200,7 +202,7 @@ class LightweightReportGenerationService:
     ) -> ReportGenerationProjection:
         try:
             run, events, artifacts = await generations_dal.get_generation(
-                self._pool,
+                self._database,
                 account_id=self._account_id,
                 report_id=self._report_id,
                 run_id=run_id,
@@ -219,7 +221,7 @@ class LightweightReportGenerationService:
 
     async def get_latest_generation(self) -> ReportGenerationProjection:
         run = await generations_dal.latest_generation(
-            self._pool,
+            self._database,
             account_id=self._account_id,
             report_id=self._report_id,
         )
@@ -231,14 +233,14 @@ class LightweightReportGenerationService:
         """Per-block provenance of the latest successful revision; 404 semantics when none exists."""
 
         run = await generations_dal.latest_successful_generation(
-            self._pool,
+            self._database,
             account_id=self._account_id,
             report_id=self._report_id,
         )
         if run is None or run.result_revision_id is None:
             raise ReportGenerationNotFoundError("报告尚未成功生成")
         return await load_report_block_provenance(
-            self._pool,
+            self._database,
             account_id=self._account_id,
             report_id=self._report_id,
             run=run,
@@ -251,42 +253,28 @@ class LightweightReportGenerationService:
         artifact_id: UUID,
     ) -> ReportArtifactDownload:
         try:
-            run, _events, artifacts = await generations_dal.get_generation(
-                self._pool,
+            artifact = await generations_dal.artifact_download_target(
+                self._database,
                 account_id=self._account_id,
                 report_id=self._report_id,
-                run_id=run_id,
+                artifact_id=artifact_id,
             )
         except generations_dal.ReportGenerationPersistenceError as error:
             raise ReportGenerationArtifactNotFoundError(
                 "报告交付物不存在"
             ) from error
-        if run.status != "succeeded":
+        if artifact.generation_run_id != run_id or artifact.kind not in self._allowed_artifact_kinds:
             raise ReportGenerationArtifactNotFoundError(
                 "报告交付物不存在"
             )
-        row = next(
-            (
-                item
-                for item in artifacts
-                if item["id"] == artifact_id
-                and item["kind"] in PUBLIC_ARTIFACT_KINDS
-                and item["kind"] in self._allowed_artifact_kinds
-            ),
-            None,
-        )
-        if row is None:
-            raise ReportGenerationArtifactNotFoundError(
-                "报告交付物不存在"
-            )
-        content = await self._artifact_reader.read(row["storage_ref"])
-        if sha256(content).hexdigest() != row["content_fingerprint"]:
+        content = await self._artifact_reader.read(artifact.storage_ref)
+        if sha256(content).hexdigest() != artifact.content_fingerprint:
             raise ReportGenerationArtifactIntegrityError(
                 "报告交付物完整性验证失败"
             )
         return ReportArtifactDownload(
-            kind=row["kind"],
-            filename=row["filename"],
-            media_type=row["media_type"],
+            kind=artifact.kind,
+            filename=artifact.filename,
+            media_type=artifact.media_type,
             content=content,
         )

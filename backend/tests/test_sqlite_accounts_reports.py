@@ -21,7 +21,7 @@ from sustainability_desk.contract.contract_version import contract_version
 from sustainability_desk.contract.new_report_state import new_report_state
 from sustainability_desk.contract.stored_report_state import StoredReportStateV4
 from sustainability_desk.persistence import sqlite_accounts as accounts
-from sustainability_desk.persistence import sqlite_reports as reports
+from sustainability_desk.persistence import reports
 from sustainability_desk.persistence.reports import (
     ActiveReportLimitError,
     ReportNotFoundError,
@@ -142,7 +142,7 @@ async def test_a_different_valid_account_cannot_access_or_archive_the_report(
 
     await database.write(seed_other)
     assert await reports.list_reports(database, other_id) == []
-    for read in (reports.get_report_summary, reports.read_lightweight_v4_state):
+    for read in (reports.read_report_summary, reports.read_lightweight_v4_state):
         with pytest.raises(ReportNotFoundError):
             await database.read(
                 partial(read, account_id=other_id, report_id=summary.id)
@@ -151,12 +151,12 @@ async def test_a_different_valid_account_cannot_access_or_archive_the_report(
         await reports.put_state(database, other_id, summary.id, {"version": 4}, 1)
     with pytest.raises(ReportNotFoundError):
         await database.write(
-            partial(reports.archive_report, account_id=other_id, report_id=summary.id)
+            partial(reports.mark_report_archived, account_id=other_id, report_id=summary.id)
         )
 
     await database.write(
         partial(
-            reports.archive_report, account_id=owner.account_id, report_id=summary.id
+            reports.mark_report_archived, account_id=owner.account_id, report_id=summary.id
         )
     )
     assert (await reports.list_reports(database, owner.account_id))[
@@ -401,7 +401,7 @@ async def test_edit_restriction_does_not_remove_owned_report_read_access(
 
     await database.write(restrict_edits)
     assert [item.id for item in await reports.list_reports(database, owner.account_id)] == [summary.id]
-    assert (await database.read(partial(reports.get_report_summary, account_id=owner.account_id, report_id=summary.id))).id == summary.id
+    assert (await database.read(partial(reports.read_report_summary, account_id=owner.account_id, report_id=summary.id))).id == summary.id
     assert (await reports.get_state(database, owner.account_id, summary.id)).state_seq == 1
     with pytest.raises(CapabilityDeniedError):
         await reports.put_state(database, owner.account_id, summary.id, {"version": 4}, 1)
@@ -422,7 +422,7 @@ async def test_competing_creates_cannot_exceed_active_report_limit(
 
     await database.write(
         partial(
-            reports.archive_report, account_id=owner.account_id, report_id=initial[0].id
+            reports.mark_report_archived, account_id=owner.account_id, report_id=initial[0].id
         )
     )
     await _create_report(database, owner.account_id)

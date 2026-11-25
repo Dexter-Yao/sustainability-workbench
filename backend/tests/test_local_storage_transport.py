@@ -1,11 +1,11 @@
 # ABOUTME: 本地对象 transport 的边界测试——路径不得逃出根、禁止覆盖、读取上限与删除幂等。
-# ABOUTME: 纯文件系统，不连数据库或 Supabase，故无需本机栈即可运行。
+# ABOUTME: 仅在临时目录验证文件读写与删除。
 from __future__ import annotations
 
 import pytest
 
 from sustainability_desk.persistence.local_storage_transport import LocalStorageTransport
-from sustainability_desk.persistence.private_storage_transport import (
+from sustainability_desk.persistence.local_storage_transport import (
     PrivateStorageTransportError,
 )
 from sustainability_desk.persistence.settings import PersistenceSettings
@@ -13,7 +13,7 @@ from sustainability_desk.persistence.settings import PersistenceSettings
 
 def _transport(root) -> LocalStorageTransport:
     return LocalStorageTransport(
-        PersistenceSettings(_env_file=None, local_storage_root=str(root))
+        PersistenceSettings(_env_file=None, data_dir=root)
     )
 
 
@@ -66,20 +66,17 @@ async def test_bucket_name_cannot_carry_a_path(tmp_path):
 
 async def test_symlinked_object_path_cannot_escape_root(tmp_path):
     """解析符号链接后再比对：字面前缀检查挡不住指向外部的链接。"""
-    root = tmp_path / "root"
+    root = tmp_path / "root" / "objects"
     (root / "materials").mkdir(parents=True)
     outside = tmp_path / "outside"
     outside.mkdir()
     (root / "materials" / "link").symlink_to(outside, target_is_directory=True)
 
-    transport = _transport(root)
+    transport = _transport(root.parent)
     with pytest.raises(PrivateStorageTransportError):
         await transport.create("materials", "link/escaped.pdf", b"x", media_type="application/pdf")
 
 
-async def test_relative_root_is_refused():
-    """相对路径的含义取决于进程 cwd，而后端、worker 与测试的 cwd 并不相同。"""
-    with pytest.raises(PrivateStorageTransportError):
-        LocalStorageTransport(
-            PersistenceSettings(_env_file=None, local_storage_root="out/object-storage")
-        )
+def test_relative_root_is_refused():
+    with pytest.raises(ValueError, match="absolute path"):
+        PersistenceSettings(_env_file=None, data_dir="relative")

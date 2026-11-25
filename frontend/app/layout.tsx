@@ -2,7 +2,6 @@
 // ABOUTME: Provider 顺序是契约——账户依赖会话、报告上下文依赖账户，颠倒会让门禁在首屏误判；
 // ABOUTME: Locale 在最外层是因为登录页也要取词，而它在账户上下文之外。
 import type { Metadata } from "next";
-import { Geist, Geist_Mono } from "next/font/google";
 import "./globals.css";
 
 import { AppProvider } from "@/lib/app-context";
@@ -11,16 +10,6 @@ import { AuthProvider } from "@/lib/auth-context";
 import { LocaleProvider } from "@/lib/i18n/locale-context";
 import { LOCALE_BOOTSTRAP_SCRIPT } from "@/lib/i18n/locale-storage";
 import { PRODUCT_NAME } from "@/lib/product-name";
-
-const geistSans = Geist({
-  variable: "--font-geist-sans",
-  subsets: ["latin"],
-});
-
-const geistMono = Geist_Mono({
-  variable: "--font-geist-mono",
-  subsets: ["latin"],
-});
 
 export const metadata: Metadata = {
   title: PRODUCT_NAME,
@@ -37,7 +26,7 @@ export default function RootLayout({
     <html
       lang="zh-CN"
       suppressHydrationWarning
-      className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}
+      className="h-full antialiased"
     >
       <head>
         {/* 本布局是 Server Component，读不到 localStorage：不在首帧定下界面语言，

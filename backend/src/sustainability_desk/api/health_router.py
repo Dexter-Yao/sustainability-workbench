@@ -50,41 +50,29 @@ async def liveness() -> LivenessProjection:
 
 @router.get("/ready", response_model=ReadinessProjection)
 async def readiness(request: Request) -> ReadinessProjection | JSONResponse:
-    """检查数据库、资料领域表与 Storage 服务端配置。"""
-    pool = getattr(request.app.state, "db_pool", None)
+    """Check the local database, material schema, storage access and worker lifetime."""
+    import os
+    import sqlite3
+
+    database = getattr(request.app.state, "database", None)
     database_ready = False
     material_schema_ready = False
-    if pool is not None:
+    if database is not None:
         try:
-            async with pool.acquire() as connection:
-                row = await connection.fetchrow(
-                    """
-                    select
-                      true as database_ready,
-                      to_regclass('public.material_workspaces') as material_workspaces,
-                      to_regclass('public.material_sources') as material_sources,
-                      to_regclass('public.material_events') as material_events
-                    """
-                )
-            database_ready = bool(row and row["database_ready"])
-            material_schema_ready = bool(
-                row
-                and all(
-                    row[name]
-                    for name in (
-                        "material_workspaces",
-                        "material_sources",
-                        "material_events",
-                    )
-                )
-            )
-        except Exception:
-            database_ready = False
-            material_schema_ready = False
-
+            tables = await database.read(lambda connection: {
+                row[0] for row in connection.execute("SELECT name FROM sqlite_schema WHERE type = 'table'")
+            })
+            database_ready = {"reports", "worker_runs"} <= tables
+            material_schema_ready = {"material_workspaces", "material_sources", "material_events"} <= tables
+        except sqlite3.Error:
+            pass
     settings = persistence_settings()
-    storage_ready = bool(settings.supabase_url and settings.supabase_service_key)
-    ready = database_ready and material_schema_ready and storage_ready
+    storage_ready = all(
+        path.is_dir() and os.access(path, os.R_OK | os.W_OK | os.X_OK)
+        for path in (settings.local_storage_root, settings.artifact_root)
+    )
+    worker = getattr(request.app.state, "worker_task", None)
+    ready = database_ready and material_schema_ready and storage_ready and worker is not None and not worker.done()
     projection = ReadinessProjection(
         status="ready" if ready else "not_ready",
         components=ReadinessComponents(

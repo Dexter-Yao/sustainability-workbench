@@ -1,12 +1,14 @@
 # ABOUTME(en): Verify the standalone launch grant, request boundary and guarded account projection.
 from concurrent.futures import ThreadPoolExecutor
-from pathlib import Path
 from uuid import UUID
 
 from fastapi.testclient import TestClient
 import pytest
 
-from local_session_acceptance import create_acceptance_app
+from sustainability_desk.api.app import create_local_app
+from sustainability_desk.material.agent_worker import MaterialAgentWorker
+from sustainability_desk.material.intake.storage import MaterialStorageClient
+from sustainability_desk.persistence.settings import persistence_settings
 from sustainability_desk.accounts.local_session import LocalSessions
 from sustainability_desk.api.local_session import (
     LOCAL_SESSION_PATH,
@@ -20,11 +22,14 @@ ADDRESS = LoopbackAddress(9156)
 
 
 @pytest.fixture
-def local_app(tmp_path: Path) -> tuple[TestClient, LocalSessions]:
-    (tmp_path / "assets").mkdir()
-    sessions = LocalSessions(OWNER_ID)
-    app = create_acceptance_app(tmp_path, ADDRESS, sessions)
-    return TestClient(app, base_url=ADDRESS.origin, client=(LOOPBACK_HOST, 50000)), sessions
+def local_app(workbench) -> tuple[TestClient, LocalSessions, UUID]:
+    database, owner = workbench
+    sessions = LocalSessions(owner.account_id)
+    worker = MaterialAgentWorker(
+        database=database, storage=MaterialStorageClient(persistence_settings()), worker_id="test",
+    )
+    app = create_local_app(database=database, address=ADDRESS, sessions=sessions, frontend_root=None, worker=worker)
+    return TestClient(app, base_url=ADDRESS.origin, client=(LOOPBACK_HOST, 50000)), sessions, owner.account_id
 
 
 def test_launch_grant_expires_at_its_deadline() -> None:
@@ -81,7 +86,7 @@ def test_process_restart_invalidates_both_credentials() -> None:
     [None, {}, {"code": ""}, {"code": "x" * 43}, {"code": "é" * 43}],
 )
 def test_missing_and_invalid_codes_never_mint_a_cookie(local_app, value) -> None:
-    client, sessions = local_app
+    client, sessions, owner_id = local_app
     code = sessions.issue_launch_code()
     wrong = client.post(LOCAL_SESSION_PATH, headers={"Origin": ADDRESS.origin}, json=value)
     assert wrong.status_code == 401
@@ -104,7 +109,7 @@ def test_missing_and_invalid_codes_never_mint_a_cookie(local_app, value) -> None
     ],
 )
 def test_host_and_origin_are_checked_before_exchange(local_app, headers, status, code) -> None:
-    client, sessions = local_app
+    client, sessions, owner_id = local_app
     launch_code = sessions.issue_launch_code()
     response = client.post(LOCAL_SESSION_PATH, json={"code": launch_code}, headers=headers)
     assert response.status_code == status
@@ -113,7 +118,7 @@ def test_host_and_origin_are_checked_before_exchange(local_app, headers, status,
 
 
 def test_configuration_and_protected_routes(local_app) -> None:
-    client, sessions = local_app
+    client, sessions, owner_id = local_app
     config = client.get("/api/runtime/client-config")
     assert config.status_code == 200
     assert set(config.json()) == {"environment", "report_contract_version"}
@@ -141,13 +146,13 @@ def test_configuration_and_protected_routes(local_app) -> None:
     assert client.get("/api/account", headers={SESSION_PROOF_HEADER: proof}).status_code == 401
     account = client.get("/api/account", headers=credentials)
     assert account.status_code == 200
-    assert account.json()["account"]["id"] == str(OWNER_ID)
+    assert account.json()["account"]["id"] == str(owner_id)
     assert account.json()["account"]["email"] is None
     assert account.json()["entitlement"]["profile_id"] == "local_single_user@1"
     assert account.json()["capabilities"]["can_create_report"] is True
-    assert client.put("/api/probe/write", headers=credentials).status_code == 403
-    assert client.put("/api/probe/write", headers=cookie | headers).status_code == 401
-    assert client.put("/api/probe/write", headers=credentials | headers).status_code == 204
+    assert client.put("/api/account/onboarding-seen", headers=credentials).status_code == 403
+    assert client.put("/api/account/onboarding-seen", headers=cookie | headers).status_code == 401
+    assert client.put("/api/account/onboarding-seen", headers=credentials | headers, json={"steps": ["proof"]}).status_code == 200
     replay = client.post(LOCAL_SESSION_PATH, headers=headers, json={"code": code})
     assert replay.status_code == 401
     assert SESSION_PROOF_HEADER not in replay.headers
@@ -158,7 +163,7 @@ def test_configuration_and_protected_routes(local_app) -> None:
 
 
 def test_invalid_or_duplicate_proof_cannot_read_or_logout(local_app) -> None:
-    client, sessions = local_app
+    client, sessions, owner_id = local_app
     origin = {"Origin": ADDRESS.origin}
     exchange = client.post(
         LOCAL_SESSION_PATH, headers=origin, json={"code": sessions.issue_launch_code()}
@@ -182,7 +187,7 @@ def test_invalid_or_duplicate_proof_cannot_read_or_logout(local_app) -> None:
 
 
 def test_non_loopback_peer_is_rejected_at_the_boundary(local_app) -> None:
-    client, _sessions = local_app
+    client, _sessions, _owner_id = local_app
     remote = TestClient(client.app, base_url=ADDRESS.origin, client=("203.0.113.8", 50000))
     result = remote.get("/api/runtime/client-config", headers={"X-Forwarded-For": LOOPBACK_HOST})
     assert result.status_code == 403

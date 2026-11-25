@@ -18,52 +18,52 @@ describe("accountErrorMessage", () => {
     // 当字符串取出，new Error(对象) 会使界面显示 [object Object]。
     const error = await parseErrorResponse(
       jsonResponse(
-        { detail: { code: "weak_password", message: "密码还需要至少 8 个字符" } },
+        { detail: { code: "local_launch_invalid", message: "启动授权无效或已过期。请从启动器重新打开。" } },
         422,
       ),
-      "暂时无法完成注册",
+      "暂时无法新建报告",
     );
-    const message = accountErrorMessage(error, "暂时无法完成注册");
+    const message = accountErrorMessage(error, "暂时无法新建报告");
 
     expect(message).not.toContain("[object Object]");
-    expect(message).toBe("密码强度不足，请按页面提示重新设置");
+    expect(message).toBe("启动授权无效或已过期。请从启动器重新打开。");
   });
 
   it("按稳定 code 出文案，不转述后端 message", async () => {
     const error = await parseErrorResponse(
-      jsonResponse({ detail: { code: "auth_service_unavailable", message: "GoTrue upstream 502" } }, 502),
-      "暂时无法完成注册",
+      jsonResponse({ detail: { code: "active_report_limit_reached", message: "internal detail" } }, 403),
+      "暂时无法新建报告",
     );
 
-    expect(accountErrorMessage(error, "暂时无法完成注册")).toBe("认证服务暂时不可用，请稍后重试");
+    expect(accountErrorMessage(error, "暂时无法新建报告")).toBe("活跃报告已达上限，删除不再需要的报告后可新建");
   });
 
   it("5xx 不呈现后端原文——那类消息是给运维看的", () => {
     const error = new ApiError({
-      message: "Internal Server Error: asyncpg UniqueViolationError on accounts_phone_uidx",
+      message: "Internal Server Error: sqlite3.IntegrityError: UNIQUE constraint failed: report_states.report_id",
       code: "http_500",
       httpStatus: 500,
     });
-    const message = accountErrorMessage(error, "暂时无法完成注册");
+    const message = accountErrorMessage(error, "暂时无法新建报告");
 
     expect(message).toBe("服务暂时不可用，请稍后重试");
-    expect(message).not.toContain("asyncpg");
-    expect(message).not.toContain("accounts_phone_uidx");
+    expect(message).not.toContain("sqlite3");
+    expect(message).not.toContain("report_states.report_id");
   });
 
   it("4xx 的中文 detail 是面向用户的，按原样呈现", async () => {
     const error = await parseErrorResponse(
-      jsonResponse({ detail: "验证码不正确或已过期，请重新获取" }, 422),
-      "暂时无法完成注册",
+      jsonResponse({ detail: "所选报告范围当前不可用" }, 422),
+      "暂时无法新建报告",
     );
 
-    expect(accountErrorMessage(error, "暂时无法完成注册")).toBe("验证码不正确或已过期，请重新获取");
+    expect(accountErrorMessage(error, "暂时无法新建报告")).toBe("所选报告范围当前不可用");
   });
 
   it("非 JSON body 与未知错误都落到调用方给的中文兜底", async () => {
-    const error = await parseErrorResponse(new Response("<html>502</html>", { status: 502 }), "暂时无法发送验证码");
+    const error = await parseErrorResponse(new Response("<html>502</html>", { status: 502 }), "暂时无法加载报告");
 
-    expect(accountErrorMessage(error, "暂时无法发送验证码")).toBe("服务暂时不可用，请稍后重试");
-    expect(accountErrorMessage({ nope: true }, "暂时无法发送验证码")).toBe("暂时无法发送验证码");
+    expect(accountErrorMessage(error, "暂时无法加载报告")).toBe("服务暂时不可用，请稍后重试");
+    expect(accountErrorMessage({ nope: true }, "暂时无法加载报告")).toBe("暂时无法加载报告");
   });
 });

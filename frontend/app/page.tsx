@@ -12,13 +12,13 @@ import { resolveResumeTarget } from "@/lib/resume-target";
 
 export default function HomeRedirect() {
   const router = useRouter();
-  const { loading: authLoading, session, configured } = useAuth();
+  const { loading: authLoading, session } = useAuth();
   const { snapshot, loading: accountLoading } = useAccount();
 
   useEffect(() => {
     if (authLoading || accountLoading) return;
     // 未配置（本地开发降级）或未登录：交给报告列表页的既有门禁分流。
-    if (!configured || !session || !snapshot) {
+    if (!session || !snapshot) {
       router.replace("/reports");
       return;
     }
@@ -42,7 +42,7 @@ export default function HomeRedirect() {
     return () => {
       cancelled = true;
     };
-  }, [authLoading, accountLoading, configured, session, snapshot, router]);
+  }, [authLoading, accountLoading, session, snapshot, router]);
 
   return null;
 }

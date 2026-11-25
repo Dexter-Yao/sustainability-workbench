@@ -24,10 +24,10 @@ describe("品牌字标", () => {
   });
 
   it("顶栏、认证页与报告列表都使用同一字标", () => {
+    expect(source("app/login/page.tsx")).toContain("AccountAccessFrame");
     for (const file of [
       "components/shell/AppTopBar.tsx",
       "components/auth/account-access-frame.tsx",
-      "app/login/page.tsx",
       "components/shell/ReportDirectory.tsx",
     ]) {
       const content = source(file);

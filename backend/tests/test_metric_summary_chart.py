@@ -176,7 +176,7 @@ def test_api_metric_summary_image_returns_png():
     )
 
     res = APP.quantitative_metric_summary_image(
-        req, AuthenticatedUser(subject=uuid4(), email=None)
+        req, AuthenticatedUser(account_id=uuid4())
     )
 
     assert res.media_type == "image/png"
@@ -197,7 +197,7 @@ def test_api_metric_summary_image_returns_204_for_empty_values():
     )
 
     res = APP.quantitative_metric_summary_image(
-        req, AuthenticatedUser(subject=uuid4(), email=None)
+        req, AuthenticatedUser(account_id=uuid4())
     )
 
     assert res.status_code == 204

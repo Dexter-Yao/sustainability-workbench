@@ -8,7 +8,7 @@ import {
 } from "./request-safety";
 
 test("只放行明确列举的只读 POST", () => {
-  const origin = "http://127.0.0.1:3000";
+  const origin = process.env.SUSTAINABILITY_DESK_E2E_BASE_URL ?? "http://127.0.0.1:8010";
 
   expect(isReadOnlyRequest("POST", `${origin}/api/plan`)).toBe(true);
   expect(
@@ -39,21 +39,13 @@ test("只放行明确列举的只读 POST", () => {
   expect(
     isAuthenticationRequest(
       "POST",
-      "https://evil.example/auth/v1/token",
+      "https://evil.example/api/runtime/local-session",
     ),
   ).toBe(false);
 });
 
-test("只放行当前配置的认证服务 origin", () => {
-  const configured = process.env.SUSTAINABILITY_DESK_E2E_AUTH_ORIGIN
-    ?? "http://127.0.0.1:54321";
-  expect(configured).toBeTruthy();
-  if (!configured) throw new Error("测试环境未加载认证服务 origin");
-
-  expect(
-    isAuthenticationRequest(
-      "POST",
-      new URL("/auth/v1/token?grant_type=password", configured).toString(),
-    ),
-  ).toBe(true);
+test("only exchanges a launch grant at the workbench origin", () => {
+  const origin = process.env.SUSTAINABILITY_DESK_E2E_BASE_URL ?? "http://127.0.0.1:8010";
+  expect(isAuthenticationRequest("POST", new URL("/api/runtime/local-session", origin).href)).toBe(true);
+  expect(isAuthenticationRequest("POST", "http://127.0.0.1:3/api/runtime/local-session")).toBe(false);
 });

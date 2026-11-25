@@ -1,5 +1,4 @@
-# ABOUTME: CI 跑不依赖本机栈的部分：前端全量、后端非持久化非导出用例、前端 lint。
-# ABOUTME: 持久化用例需要 Supabase 栈，按 SETUP.md 在本机跑；Word 导出用例暂未纳入 CI，原因见 pytest 步骤。
+# ABOUTME(en): Runs SQLite persistence, backend product tests and frontend verification.
 name: verify
 
 on:
@@ -30,7 +29,6 @@ jobs:
         # (charts would log missing-glyph warnings), so including them means installing fonts-noto-cjk
         # and getting a first green run. The pre-computed TOC path cannot be verified here at all: with
         # libreoffice-writer installed, headless rendering never finds body page 1 (measured in CI).
-        # Persistence tests call pytest.skip("本地 Supabase 栈未启动") here and are not claimed as verified.
         run: uv run pytest -q --ignore=tests/test_docx_render.py
       # 刻意不在 CI 跑 ruff：本仓没有 [tool.ruff] 配置，也没把 ruff 列进依赖，
       # 「干净」这个结论一直是相对某个本机版本成立的（0.12 通过，0.16 报 675 条，

@@ -4,7 +4,7 @@
 import httpx
 import pytest
 
-from sustainability_desk.api.app import app
+from sqlite_test_support import app
 
 
 @pytest.mark.anyio

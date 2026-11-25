@@ -53,3 +53,32 @@ def out_dir(tmp_path: Path) -> Path:
     d = tmp_path / "rendered-artifacts"
     d.mkdir()
     return d
+
+
+@pytest.fixture(autouse=True)
+def isolated_workbench_settings(tmp_path, monkeypatch):
+    """Prevent standalone and observation paths from using a developer's real data."""
+    from sustainability_desk.persistence.settings import persistence_settings
+    from sustainability_desk.runtime_environment import runtime_environment
+
+    monkeypatch.setenv("SUSTAINABILITY_DESK_DATA_DIR", str(tmp_path / "runtime"))
+    monkeypatch.delenv("SUSTAINABILITY_DESK_OBSERVABILITY_ROOT", raising=False)
+    persistence_settings.cache_clear()
+    runtime_environment.cache_clear()
+    yield
+    persistence_settings.cache_clear()
+    runtime_environment.cache_clear()
+
+
+@pytest.fixture
+async def workbench(tmp_path):
+    """Open the production schema in an isolated SQLite file."""
+    from sustainability_desk.persistence.sqlite_workbench import open_sqlite_workbench
+
+    return await open_sqlite_workbench(tmp_path / "workbench.sqlite3")
+
+
+@pytest.fixture
+def database(workbench):
+    """Share the isolated database with HTTP and persistence tests."""
+    return workbench[0]

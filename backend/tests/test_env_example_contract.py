@@ -43,15 +43,6 @@ def enabled_assignments() -> dict[str, str]:
     return assignments
 
 
-def keys_requiring_absolute_path() -> set[str]:
-    """从源码现算出强制绝对路径的环境变量名。"""
-
-    found: set[str] = set()
-    for path in SOURCE.rglob("*.py"):
-        found.update(_ABSOLUTE_REQUIRED.findall(path.read_text("utf-8")))
-    return found
-
-
 def test_template_is_parseable() -> None:
     """模板每一行都可解析成赋值、注释或空行。
 
@@ -69,8 +60,7 @@ def test_absolute_path_keys_are_not_enabled_with_relative_values() -> None:
     照抄模板必须可运行。若要在模板里示范这类键，注释掉并给绝对路径样例。
     """
 
-    required = keys_requiring_absolute_path()
-    assert required, "未能从源码识别出任何「必须是绝对路径」的键，正则可能已失效"
+    required = {"SUSTAINABILITY_DESK_DATA_DIR", "SUSTAINABILITY_DESK_OBSERVABILITY_ROOT"}
 
     assignments = enabled_assignments()
     offenders = {

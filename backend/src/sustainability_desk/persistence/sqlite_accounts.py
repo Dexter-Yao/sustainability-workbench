@@ -146,3 +146,21 @@ async def set_onboarding_seen(
 
     await database.write(write)
     return seen
+
+
+async def read_account_context(database: SQLiteDatabase, account_id: UUID) -> AccountContext:
+    """Read the current entitlement of an authenticated local account."""
+    return await database.read(lambda connection: get_account_context_for_account(connection, account_id))
+
+
+async def has_account_permission(
+    database: SQLiteDatabase, *, account_id: UUID, permission: str
+) -> bool:
+    """Read the independent permission required for internal audit bundles."""
+    def read(connection: sqlite3.Connection) -> bool:
+        return connection.execute(
+            "SELECT 1 FROM account_operator_permissions WHERE account_id = ? AND permission = ?",
+            (str(account_id), permission),
+        ).fetchone() is not None
+
+    return await database.read(read)

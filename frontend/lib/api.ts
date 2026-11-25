@@ -1,5 +1,6 @@
 // ABOUTME: 前端与后端 API 的薄封装：配置、评分与定量结构化输入、诊断、导出与确定性派生图。
 // ABOUTME: 报告生成只走报告级生成接口（report-generation-api）；本模块不承载任何模型调用入口。
+import { localApiFetch } from "./local-session";
 import { workbookDownloadFilename } from "./product-name";
 import { parseErrorResponse } from "./api-error";
 import {
@@ -34,8 +35,6 @@ export interface AssessmentCounts {
   non_material: number;
 }
 
-// 后端地址由环境变量承载；本地开发缺省 8010（8000 常被占用）。
-export const API_BASE = process.env.NEXT_PUBLIC_API_BASE ?? "http://localhost:8010";
 
 export interface GenBlockDef {
   id: string;
@@ -61,20 +60,12 @@ export interface UserVisibleDisclosureClauseAnnotationEntry {
 /** 拉取工作台配置：可生成块身份与用户可见准则批注。
  * 该端点要求登录，必须携带访问令牌。 */
 export async function fetchPromptConfig(): Promise<PromptConfig> {
-  const res = await fetch(`${API_BASE}/api/prompt-config`, { headers: await authHeaders() });
+  const res = await localApiFetch("/api/prompt-config");
   if (!res.ok) throw await parseErrorResponse(res, "工作台配置加载失败");
   return (await res.json()) as PromptConfig;
 }
 
 /** 受保护业务请求必须携带访问令牌；本地开发也不得绕过真实 Auth 边界。 */
-async function authHeaders(): Promise<Record<string, string>> {
-  if (typeof window === "undefined") throw new Error("认证服务未配置");
-  const { accessToken } = await import("./supabase");
-  const token = await accessToken();
-  if (!token) throw new Error("登录状态已失效，请重新登录");
-  return { Authorization: `Bearer ${token}` };
-}
-
 /** 生成端点 403 = 权益受限（配额耗尽/范围不含该议题），携带业务可读信息。 */
 export class EntitlementError extends Error {
   readonly code: string;
@@ -162,7 +153,7 @@ async function parseStructuredInputMutationResponse(
 }
 
 function reportStructuredInputUrl(reportId: string, path: string): string {
-  return `${API_BASE}/api/reports/${encodeURIComponent(reportId)}/structured-inputs/${path}`;
+  return `/api/reports/${encodeURIComponent(reportId)}/structured-inputs/${path}`;
 }
 
 function saveWorkbook(blob: Blob, filename: string): void {
@@ -180,8 +171,8 @@ function saveWorkbook(blob: Blob, filename: string): void {
 export async function fetchAssessmentInput(
   reportId: string,
 ): Promise<AssessmentInputResponse> {
-  const res = await fetch(reportStructuredInputUrl(reportId, "assessment"), {
-    headers: await authHeaders(),
+  const res = await localApiFetch(reportStructuredInputUrl(reportId, "assessment"), {
+    headers: { "Content-Type": "application/json" },
   });
   if (!res.ok) throw await structuredInputError(res, "重要性评估加载失败");
   return parseAssessmentInput(await res.json());
@@ -192,9 +183,9 @@ export async function putAssessmentInput(
   reportId: string,
   input: PutAssessmentInput,
 ): Promise<StructuredInputMutationResponse> {
-  const res = await fetch(reportStructuredInputUrl(reportId, "assessment"), {
+  const res = await localApiFetch(reportStructuredInputUrl(reportId, "assessment"), {
     method: "PUT",
-    headers: { "Content-Type": "application/json", ...(await authHeaders()) },
+    headers: { "Content-Type": "application/json" },
     body: JSON.stringify(input),
     // 离开页面（pagehide/卸载）时发出的保底提交必须带 keepalive，
     // 否则浏览器会随文档一起取消这次请求，用户刚填的内容就此丢失。
@@ -205,8 +196,8 @@ export async function putAssessmentInput(
 
 /** 下载当前报告和合同版本绑定的重要性评分模板。 */
 export async function downloadAssessmentTemplate(reportId: string): Promise<void> {
-  const res = await fetch(reportStructuredInputUrl(reportId, "assessment/template"), {
-    headers: await authHeaders(),
+  const res = await localApiFetch(reportStructuredInputUrl(reportId, "assessment/template"), {
+    headers: { "Content-Type": "application/json" },
   });
   if (!res.ok) throw await structuredInputError(res, "评分模板下载失败");
   saveWorkbook(await res.blob(), workbookDownloadFilename("重要性评分表"));
@@ -224,9 +215,8 @@ export async function importAssessmentWorkbook(
   form.append("expected_state_seq", String(expectedStateSeq));
   form.append("financial_threshold", String(threshold.financial));
   form.append("impact_threshold", String(threshold.impact));
-  const res = await fetch(reportStructuredInputUrl(reportId, "assessment/import"), {
+  const res = await localApiFetch(reportStructuredInputUrl(reportId, "assessment/import"), {
     method: "POST",
-    headers: await authHeaders(),
     body: form,
   });
   return parseStructuredInputMutationResponse(res, "评分表导入失败");
@@ -234,8 +224,8 @@ export async function importAssessmentWorkbook(
 
 /** 下载当前报告绑定的议题信息填写表模板（已预填现有回答）。 */
 export async function downloadTopicQuestionsTemplate(reportId: string): Promise<void> {
-  const res = await fetch(reportStructuredInputUrl(reportId, "topic-questions/template"), {
-    headers: await authHeaders(),
+  const res = await localApiFetch(reportStructuredInputUrl(reportId, "topic-questions/template"), {
+    headers: { "Content-Type": "application/json" },
   });
   if (!res.ok) throw await structuredInputError(res, "议题信息表模板下载失败");
   saveWorkbook(await res.blob(), workbookDownloadFilename("议题信息填写表"));
@@ -250,9 +240,8 @@ export async function importTopicQuestionsWorkbook(
   const form = new FormData();
   form.append("file", file);
   form.append("expected_state_seq", String(expectedStateSeq));
-  const res = await fetch(reportStructuredInputUrl(reportId, "topic-questions/import"), {
+  const res = await localApiFetch(reportStructuredInputUrl(reportId, "topic-questions/import"), {
     method: "POST",
-    headers: await authHeaders(),
     body: form,
   });
   return parseStructuredInputMutationResponse(res, "议题信息表导入失败");
@@ -260,8 +249,8 @@ export async function importTopicQuestionsWorkbook(
 
 /** 下载当前报告绑定的企业及报告基本信息表模板（已预填现有填写）。 */
 export async function downloadReportBasicsTemplate(reportId: string): Promise<void> {
-  const res = await fetch(reportStructuredInputUrl(reportId, "report-basics/template"), {
-    headers: await authHeaders(),
+  const res = await localApiFetch(reportStructuredInputUrl(reportId, "report-basics/template"), {
+    headers: { "Content-Type": "application/json" },
   });
   if (!res.ok) throw await structuredInputError(res, "基本信息表模板下载失败");
   saveWorkbook(await res.blob(), workbookDownloadFilename("企业及报告基本信息表"));
@@ -276,9 +265,8 @@ export async function importReportBasicsWorkbook(
   const form = new FormData();
   form.append("file", file);
   form.append("expected_state_seq", String(expectedStateSeq));
-  const res = await fetch(reportStructuredInputUrl(reportId, "report-basics/import"), {
+  const res = await localApiFetch(reportStructuredInputUrl(reportId, "report-basics/import"), {
     method: "POST",
-    headers: await authHeaders(),
     body: form,
   });
   return parseStructuredInputMutationResponse(res, "基本信息表导入失败");
@@ -286,8 +274,8 @@ export async function importReportBasicsWorkbook(
 
 /** 下载账户级空白统一填报工作簿模板：不绑定报告，导入时任选目标报告（覆盖语义）。 */
 export async function downloadUnifiedWorkbookBlankTemplate(): Promise<void> {
-  const res = await fetch(`${API_BASE}/api/structured-inputs/unified-workbook/blank-template`, {
-    headers: await authHeaders(),
+  const res = await localApiFetch(`/api/structured-inputs/unified-workbook/blank-template`, {
+    headers: { "Content-Type": "application/json" },
   });
   if (!res.ok) throw await structuredInputError(res, "统一填报工作簿模板下载失败");
   saveWorkbook(await res.blob(), workbookDownloadFilename("统一填报工作簿模板"));
@@ -307,9 +295,8 @@ export async function importUnifiedWorkbook(
     form.append("financial_threshold", String(threshold.financial));
     form.append("impact_threshold", String(threshold.impact));
   }
-  const res = await fetch(reportStructuredInputUrl(reportId, "unified-workbook/import"), {
+  const res = await localApiFetch(reportStructuredInputUrl(reportId, "unified-workbook/import"), {
     method: "POST",
-    headers: await authHeaders(),
     body: form,
   });
   return parseStructuredInputMutationResponse(res, "统一填报工作簿导入失败");
@@ -401,9 +388,9 @@ export interface Diagnostics {
 
 /** 报告诊断（服务端单一真相）：与 /api/export 同一组合根，预检抽屉与导出闸同源同集。 */
 export async function diagnose(reportId: string, report: Report): Promise<Diagnostics> {
-  const res = await fetch(`${API_BASE}/api/reports/${encodeURIComponent(reportId)}/diagnose`, {
+  const res = await localApiFetch(`/api/reports/${encodeURIComponent(reportId)}/diagnose`, {
     method: "POST",
-    headers: { "Content-Type": "application/json", ...(await authHeaders()) },
+    headers: { "Content-Type": "application/json" },
     body: JSON.stringify(report),
   });
   if (!res.ok) throw await parseErrorResponse(res, "诊断失败");
@@ -413,9 +400,9 @@ export async function diagnose(reportId: string, report: Report): Promise<Diagno
 /** 导出 Word；必须关联当前 owner 报告，存在阻断级 issue 时后端 fail-loud(422)。 */
 export async function exportReport(report: Report, reportId: string): Promise<Blob> {
   const query = `?report_id=${encodeURIComponent(reportId)}`;
-  const res = await fetch(`${API_BASE}/api/export${query}`, {
+  const res = await localApiFetch(`/api/export${query}`, {
     method: "POST",
-    headers: { "Content-Type": "application/json", ...(await authHeaders()) },
+    headers: { "Content-Type": "application/json" },
     body: JSON.stringify(report),
   });
   if (res.status === 422) {
@@ -434,9 +421,9 @@ export type { QuantitativeMetricDef } from "./report-api.generated";
 export async function fetchQuantitativeMetricsInput(
   reportId: string,
 ): Promise<QuantitativeMetricsResponse> {
-  const res = await fetch(
+  const res = await localApiFetch(
     reportStructuredInputUrl(reportId, "quantitative-metrics"),
-    { headers: await authHeaders() },
+    {},
   );
   if (!res.ok) throw await structuredInputError(res, "定量指标加载失败");
   return parseQuantitativeMetrics(await res.json());
@@ -447,11 +434,11 @@ export async function putQuantitativeMetricsInput(
   reportId: string,
   input: PutQuantitativeMetricsInput,
 ): Promise<StructuredInputMutationResponse> {
-  const res = await fetch(
+  const res = await localApiFetch(
     reportStructuredInputUrl(reportId, "quantitative-metrics"),
     {
       method: "PUT",
-      headers: { "Content-Type": "application/json", ...(await authHeaders()) },
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify(input),
     },
   );
@@ -462,9 +449,9 @@ export async function putQuantitativeMetricsInput(
 export async function downloadQuantitativeMetricsTemplate(
   reportId: string,
 ): Promise<void> {
-  const res = await fetch(
+  const res = await localApiFetch(
     reportStructuredInputUrl(reportId, "quantitative-metrics/template"),
-    { headers: await authHeaders() },
+    {},
   );
   if (!res.ok) throw await structuredInputError(res, "定量信息模板下载失败");
   saveWorkbook(await res.blob(), workbookDownloadFilename("ESG定量信息表"));
@@ -479,11 +466,10 @@ export async function importQuantitativeMetricsWorkbook(
   const form = new FormData();
   form.append("file", file);
   form.append("expected_state_seq", String(expectedStateSeq));
-  const res = await fetch(
+  const res = await localApiFetch(
     reportStructuredInputUrl(reportId, "quantitative-metrics/import"),
     {
       method: "POST",
-      headers: await authHeaders(),
       body: form,
     },
   );
@@ -492,9 +478,9 @@ export async function importQuantitativeMetricsWorkbook(
 
 /** 按 schema 派生规格渲染 ESG 定量指标摘要 PNG；前端预览与 Word 导出共用后端图源。 */
 export async function fetchMetricSummaryImage(report: Report, spec: DerivedVisualizationSpec): Promise<Blob | null> {
-  const res = await fetch(`${API_BASE}/api/visualizations/quantitative-metric-summary`, {
+  const res = await localApiFetch(`/api/visualizations/quantitative-metric-summary`, {
     method: "POST",
-    headers: { "Content-Type": "application/json", ...(await authHeaders()) },
+    headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ report, spec }),
   });
   if (res.status === 204) return null;
@@ -515,11 +501,10 @@ export async function plan(
   expectedContractVersion?: string,
   reportId?: string,
 ): Promise<PlanResult> {
-  const res = await fetch(`${API_BASE}/api/plan`, {
+  const res = await localApiFetch(`/api/plan`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
-      ...(reportId ? await authHeaders() : {}),
     },
     body: JSON.stringify({
       ...(reportId ? { report_id: reportId } : {}),
@@ -549,9 +534,9 @@ export async function fetchMatrixImage(
   const query = visibleMaterialities && visibleMaterialities.length > 0
     ? `?visible=${visibleMaterialities.join(",")}`
     : "";
-  const res = await fetch(`${API_BASE}/api/assessment/matrix${query}`, {
+  const res = await localApiFetch(`/api/assessment/matrix${query}`, {
     method: "POST",
-    headers: { "Content-Type": "application/json", ...(await authHeaders()) },
+    headers: { "Content-Type": "application/json" },
     body: JSON.stringify(assessment),
   });
   if (!res.ok) throw await parseErrorResponse(res, "矩阵图渲染失败");

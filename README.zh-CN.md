@@ -170,32 +170,24 @@ ISSB（IFRS S1 / S2）包，也没有 CSRD / ESRS 包。GRI 包已封存，见�
 
 ## 快速开始
 
-详见 [安装配置](./SETUP.zh-CN.md)。前置装好之后：
+安装 Node.js 22 和 uv，然后运行：
 
 ```bash
-make supabase-up                        # 本机 Postgres + 认证
-cp backend/.env.example backend/.env    # 按 supabase status 填写，并填模型 API key
-make verify                             # 后端与前端测试
-./scripts/dev/local-acceptance-stack.sh up   # 一次起后端、worker 与前端
+uv sync --project backend
+npm ci --prefix frontend
+make build-frontend
+make run
 ```
 
-前置：Node 22、uv、Docker、Supabase CLI；LibreOffice 可选——装了它，导出时就把目录页码算好，
-不装则由阅读器打开时解析。`make doctor` 会在开始前检查这些。
-
-**请预留约 2.5 GB 磁盘与 10–15 分钟。** 仓库本身很小（约 13 MB），但容器镜像与依赖树不小，
-且大部分落在项目目录之外。[安装配置](./SETUP.zh-CN.md) 有逐项明细，并列出三个可以不装的组件
-（LibreOffice、扫描件 OCR、Playwright 浏览器）。
-
-这里的 Supabase **不是云服务账号**——它是在你自己机器的 Docker 里起 Postgres、认证与网关
-三个容器。数据库里的数据不出本机，也不需要注册任何东西。
+启动器用一次性链接打开工作台。SQLite、上传原件和 Word 文件都存放在本机数据目录。需要分析资料或生成正文时，再配置模型。详情见[安装与运行](./SETUP.zh-CN.md)。
 
 ## 技术栈
 
 | 层 | 用什么 |
 |---|---|
-| 后端 | Python / FastAPI，Postgres 队列 + 独立 worker |
+| 后端 | Python / FastAPI，SQLite 队列与同进程后台任务 |
 | 前端 | Next.js |
-| 存储与认证 | Supabase（Postgres + Auth）；上传资料与交付物存本机磁盘 |
+| 存储与认证 | SQLite、本机文件与启动授权 |
 | 导出 | python-docx 渲染；LibreOffice 可选，用于导出时预算目录页码 |
 | 模型 | 默认 Azure OpenAI；任何 OpenAI 兼容端点都可接入，不需改代码 |
 

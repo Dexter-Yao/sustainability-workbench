@@ -3,28 +3,17 @@
 
 "use client";
 
+import { localApiFetch } from "@/lib/local-session";
 import { useEffect, useRef, useState } from "react";
 
-import { API_BASE } from "@/lib/api";
 import { useT } from "@/lib/i18n/locale-context";
 
 /** 同一资产在多处渲染（如同一份素材被多个块引用）共享同一次取图请求与结果。 */
 const blobCache = new Map<string, Promise<Blob>>();
 
-// 并发首次动态 import 同一模块存在竞态（部分调用方绕过 mock 命中真实模块），模块级单例化解析规避。
-let supabaseModulePromise: Promise<typeof import("../../lib/supabase")> | null = null;
-function supabaseModule(): Promise<typeof import("../../lib/supabase")> {
-  supabaseModulePromise ??= import("../../lib/supabase");
-  return supabaseModulePromise;
-}
-
 async function fetchLayoutAssetImage(reportId: string, assetId: string): Promise<Blob> {
-  const { accessToken } = await supabaseModule();
-  const token = await accessToken();
-  if (!token) throw new Error("登录状态已失效，请重新登录");
-  const res = await fetch(
-    `${API_BASE}/api/reports/${encodeURIComponent(reportId)}/layout-assets/${encodeURIComponent(assetId)}/image`,
-    { headers: { Authorization: `Bearer ${token}` } },
+  const res = await localApiFetch(
+    `/api/reports/${encodeURIComponent(reportId)}/layout-assets/${encodeURIComponent(assetId)}/image`,
   );
   if (!res.ok) throw new Error(`素材图片加载失败：HTTP ${res.status}`);
   return res.blob();

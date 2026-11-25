@@ -1,7 +1,7 @@
 // ABOUTME: 轻量版报告级显式生成、真实运行轮询与客户交付物下载的受保护 API 客户端。
 // ABOUTME: 所有响应先经后端同源合同解析；浏览器不推断内部阶段，也不请求内部审计包。
 
-import { API_BASE } from "./api";
+import { localApiFetch } from "./local-session";
 import { parseErrorResponse } from "./api-error";
 import { parseReportGeneration } from "./contract-parser";
 import type {
@@ -9,7 +9,6 @@ import type {
   ReportGenerationProjection,
   ReportGenerationStatus,
 } from "./report-api.generated";
-import { accessToken } from "./supabase";
 
 export type ReportGeneration = ReportGenerationProjection;
 export type ReportGenerationArtifact = ReportArtifactProjection;
@@ -49,17 +48,8 @@ export function reportGenerationIntent(
   };
 }
 
-async function bearerHeaders(json = true): Promise<Record<string, string>> {
-  const token = await accessToken();
-  if (!token) throw new Error("登录状态已失效，请重新登录");
-  return {
-    Authorization: `Bearer ${token}`,
-    ...(json ? { "Content-Type": "application/json" } : {}),
-  };
-}
-
 function reportUrl(reportId: string, suffix: string): string {
-  return `${API_BASE}/api/reports/${encodeURIComponent(reportId)}${suffix}`;
+  return `/api/reports/${encodeURIComponent(reportId)}${suffix}`;
 }
 
 function parseCustomerReportGeneration(value: unknown): ReportGeneration {
@@ -76,9 +66,9 @@ export async function createReportGeneration(
   idempotencyKey: string,
   modelId?: string | null,
 ): Promise<ReportGeneration> {
-  const response = await fetch(reportUrl(reportId, "/generations"), {
+  const response = await localApiFetch(reportUrl(reportId, "/generations"), {
     method: "POST",
-    headers: await bearerHeaders(),
+    headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       base_report_state_seq: baseReportStateSeq,
       idempotency_key: idempotencyKey,
@@ -95,8 +85,7 @@ export async function createReportGeneration(
 export async function fetchLatestReportGeneration(
   reportId: string,
 ): Promise<ReportGeneration | null> {
-  const response = await fetch(reportUrl(reportId, "/generations/latest"), {
-    headers: await bearerHeaders(false),
+  const response = await localApiFetch(reportUrl(reportId, "/generations/latest"), {
   });
   if (response.status === 404) return null;
   if (!response.ok) {
@@ -109,9 +98,9 @@ export async function fetchReportGeneration(
   reportId: string,
   runId: string,
 ): Promise<ReportGeneration> {
-  const response = await fetch(
+  const response = await localApiFetch(
     reportUrl(reportId, `/generations/${encodeURIComponent(runId)}`),
-    { headers: await bearerHeaders(false) },
+
   );
   if (!response.ok) {
     throw await parseErrorResponse(response, "无法读取报告生成进度");
@@ -138,9 +127,7 @@ export function customerVisibleArtifacts(
 export async function downloadReportGenerationArtifact(
   artifact: ReportGenerationArtifact,
 ): Promise<Blob> {
-  const response = await fetch(`${API_BASE}${artifact.download_href}`, {
-    headers: await bearerHeaders(false),
-  });
+  const response = await localApiFetch(artifact.download_href);
   if (!response.ok) {
     throw await parseErrorResponse(response, "无法下载报告交付物");
   }

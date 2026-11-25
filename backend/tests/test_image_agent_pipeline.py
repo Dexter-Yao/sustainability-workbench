@@ -1,9 +1,9 @@
 # ABOUTME: 排版素材图片识别链的确定性预处理、Harness 冻结、DAL 幂等与编排接线测试。
-# ABOUTME: 不连接真实数据库或 VLM；DAL 用内存假 pool，Agent 用 pydantic_ai FunctionModel 注入。
+# ABOUTME(en): Exercises the local SQLite queue with synthetic input and a controlled model response.
 from __future__ import annotations
 
-from contextlib import asynccontextmanager
 from datetime import datetime, timezone
+from hashlib import sha256
 from io import BytesIO
 from uuid import uuid4
 
@@ -19,6 +19,7 @@ from sustainability_desk.material.intake.file_agent_contract import FileMaterial
 from sustainability_desk.material.intake.image_agent_ai import (
     ImageUnderstandingAgentAdapter,
     build_image_understanding_agent,
+    build_run_receipt,
     model_image_pixel_size,
     prepare_model_image,
 )
@@ -29,13 +30,15 @@ from sustainability_desk.material.intake.image_agent_contract import (
     ImageDossierDraft,
 )
 from sustainability_desk.material.intake.image_agent_ai import freeze_image_dossier
-from sustainability_desk.material.intake.models import UserFileDeclaration
+from sqlite_test_support import create_report, read_row, reserve_file, write_sql
+from sustainability_desk.material.intake.models import UserFileDeclaration, ValidatedMaterialFile
 from sustainability_desk.material.workspace import (
     LAYOUT_ASSET_PDF_MAX_PAGES,
     MaterialWorkspaceService,
     MaterialRequestError,
 )
 from sustainability_desk.persistence import material_agent_pipeline as pipeline_dal
+from sustainability_desk.persistence import material_intake
 from sustainability_desk.persistence import layout_evidence_assets as layout_asset_dal
 from stage_test_support import TEST_UNIT_STAGE, unit_span
 from knowledge_package_fixtures import SSE_PACKAGE
@@ -228,294 +231,123 @@ async def test_adapter_run_retries_when_scope_alias_is_not_allowed(monkeypatch) 
 
 
 # ---------------------------------------------------------------------------
-# DAL：内存假 pool（同构 test_material_agent_pipeline_persistence.py）
+# Local image queue and asset promotion
 # ---------------------------------------------------------------------------
 
 
-class _Transaction:
-    async def __aenter__(self):
-        return None
-
-    async def __aexit__(self, *_args):
-        return None
-
-
-class _Connection:
-    def __init__(self, rows=(), *, execute_result: str = "UPDATE 1"):
-        self.rows = list(rows)
-        self.statements: list[tuple[str, tuple[object, ...]]] = []
-        self._execute_result = execute_result
-        self.fetchval_result = 0
-
-    def transaction(self):
-        return _Transaction()
-
-    async def fetchrow(self, sql, *args):
-        self.statements.append((sql, args))
-        if not self.rows:
-            return None
-        return self.rows.pop(0)
-
-    async def execute(self, sql, *args):
-        self.statements.append((sql, args))
-        return self._execute_result
-
-    async def fetch(self, sql, *args):
-        self.statements.append((sql, args))
-        return self.rows
-
-    async def fetchval(self, sql, *args):
-        self.statements.append((sql, args))
-        return self.fetchval_result
-
-
-class _Pool:
-    def __init__(self, connection: _Connection):
-        self.connection = connection
-
-    @asynccontextmanager
-    async def acquire(self):
-        yield self.connection
-
-    async def fetchrow(self, sql, *args):
-        return await self.connection.fetchrow(sql, *args)
-
-    async def execute(self, sql, *args):
-        return await self.connection.execute(sql, *args)
-
-    async def fetch(self, sql, *args):
-        return await self.connection.fetch(sql, *args)
-
-    async def fetchval(self, sql, *args):
-        return await self.connection.fetchval(sql, *args)
-
-
-def _image_run_row(*, context: ImageAgentContext, **overrides):
-    row = {
-        "id": uuid4(), "account_id": uuid4(), "report_id": context.product_task.report_id,
-        "workspace_id": uuid4(), "binding_id": uuid4(),
-        "source_id": context.source_revision.source_id, "declaration_revision_id": uuid4(),
-        "input_fingerprint": "b" * 64, "idempotency_key": "image-agent:test",
-        "harness_version": "image-agent@1", "status": "queued", "attempt": 0, "max_attempts": 3,
-        "input_payload": context.model_dump(mode="json"),
-        "updated_at": datetime.now(timezone.utc),
-    }
-    row.update(overrides)
-    return row
-
-
-@pytest.mark.asyncio
-async def test_enqueue_image_agent_run_is_idempotent_on_same_input_fingerprint() -> None:
-    context = _context()
-    row = _image_run_row(context=context)
-    connection = _Connection([row])
-    stored = await pipeline_dal.enqueue_image_agent_run(
-        _Pool(connection), run_id=row["id"], account_id=row["account_id"],
-        report_id=row["report_id"], workspace_id=row["workspace_id"],
-        binding_id=row["binding_id"], declaration_revision_id=row["declaration_revision_id"],
-        context=context, input_fingerprint=row["input_fingerprint"],
-        idempotency_key=row["idempotency_key"], harness_version=row["harness_version"],
+@pytest.fixture
+async def image_input(database, workbench):
+    account_id = workbench[1].account_id
+    report = await create_report(database, account_id)
+    initial = _context()
+    data = _png_bytes((8, 8))
+    file = ValidatedMaterialFile(
+        filename=initial.filename, kind="png", media_type="image/png",
+        size_bytes=len(data), sha256=sha256(data).hexdigest(),
     )
-    assert "insert into image_agent_runs" in connection.statements[0][0]
-    assert "on conflict (report_id, idempotency_key) do update" in connection.statements[0][0]
-    assert stored.context == context
-    assert stored.status == "queued"
+    workspace, source, binding = await reserve_file(
+        database, account_id, report, file, initial.declaration,
+    )
+    await write_sql(database, "UPDATE material_sources SET status = 'ready' WHERE id = ?", source.id)
+    assert await pipeline_dal.never_enqueued_image_agent_binding_ids(
+        database, account_id=account_id, report_id=report.id,
+    ) == ()
+    declaration = await material_intake.update_report_file_declaration(
+        database, account_id=account_id, workspace_id=workspace.id,
+        binding_id=binding.binding_id, expected_revision=1,
+        declaration=initial.declaration.model_copy(update={"description": "用于展示公司环境管理体系认证。"}),
+    )
+    context = ImageAgentContext(
+        source_revision=FileSourceRevision(
+            source_id=source.id, source_sha256=source.sha256, declaration_revision=declaration.revision,
+        ),
+        filename=source.filename,
+        material_kind="png",
+        size_bytes=source.size_bytes,
+        declaration=declaration,
+        product_task=initial.product_task.model_copy(update={"report_id": report.id}),
+    )
+    return {
+        "account_id": account_id, "report_id": report.id, "workspace_id": workspace.id,
+        "binding_id": binding.binding_id, "declaration_revision_id": declaration.revision_id,
+        "context": context, "input_fingerprint": "b" * 64,
+        "idempotency_key": "image-agent:test", "harness_version": "image-agent@1",
+    }
 
 
-@pytest.mark.asyncio
-async def test_finish_image_agent_run_requires_output_payload_on_success() -> None:
-    from sustainability_desk.material.intake.image_agent_ai import build_run_receipt
+async def test_image_queue_resolves_only_current_bindings_and_retries_with_bounded_attempts(database, image_input):
+    scope = {key: image_input[key] for key in ("account_id", "report_id")}
+    assert await pipeline_dal.never_enqueued_image_agent_binding_ids(database, **scope) == (image_input["binding_id"],)
 
-    context = _context()
+    run = await pipeline_dal.enqueue_image_agent_run(database, run_id=uuid4(), max_attempts=2, **image_input)
+    replay = await pipeline_dal.enqueue_image_agent_run(database, run_id=uuid4(), max_attempts=2, **image_input)
+    assert replay == run and run.status == "queued"
+    assert await pipeline_dal.never_enqueued_image_agent_binding_ids(database, **scope) == ()
+    assert await pipeline_dal.unfinished_image_agent_run_count(database, **scope) == 1
+    assert (await pipeline_dal.material_pipeline_status(database, **scope)).image_queued_or_running == 1
+
+    for attempt, expected_status in ((1, "queued"), (2, "failed")):
+        lease = await pipeline_dal.claim_image_agent_run(database, worker_id="synthetic", report_id=run.report_id)
+        assert lease is not None
+        assert lease.run_id == run.run_id and lease.attempt == attempt
+        receipt = build_run_receipt(
+            run_id=run.run_id, attempt=attempt, context=run.context, observation_run_id=None,
+            started_at=datetime.now(timezone.utc), failure_code="UnexpectedModelBehavior",
+        )
+        await pipeline_dal.finish_image_agent_run(
+            database, run_id=run.run_id, lease_token=lease.lease_token, status="failed",
+            output_payload=None, receipt=receipt, retryable_failure=True,
+        )
+        stored = await read_row(database, "SELECT status, failure_code, receipt FROM image_agent_runs WHERE id = ?", run.run_id)
+        assert stored["status"] == expected_status
+        assert stored["failure_code"] == "UnexpectedModelBehavior"
+        assert stored["receipt"]["attempt"] == attempt
+
+    assert await pipeline_dal.unfinished_image_agent_run_count(database, **scope) == 0
+    assert (await pipeline_dal.material_pipeline_status(database, **scope)).image_queued_or_running == 0
+
+
+async def test_successful_image_requires_a_result_and_cannot_be_retried(database, image_input):
+    run = await pipeline_dal.enqueue_image_agent_run(database, run_id=uuid4(), **image_input)
+    lease = await pipeline_dal.claim_image_agent_run(database, worker_id="synthetic", report_id=run.report_id)
+    assert lease is not None
     receipt = build_run_receipt(
-        run_id=uuid4(), observation_run_id="trace-1", attempt=1, context=context,
+        run_id=run.run_id, attempt=lease.attempt, context=run.context, observation_run_id="synthetic",
         started_at=datetime.now(timezone.utc), dossier_fingerprint="c" * 64,
     )
-    connection = _Connection()
-    with pytest.raises(ValueError, match="output_payload"):
-        await pipeline_dal.finish_image_agent_run(
-            _Pool(connection), run_id=uuid4(), lease_token=uuid4(),
-            status="succeeded", output_payload=None, receipt=receipt,
-        )
+    for output, retry in ((None, False), ({"synthetic": True}, True)):
+        with pytest.raises(ValueError, match="requires its result and cannot be retried"):
+            await pipeline_dal.finish_image_agent_run(
+                database, run_id=run.run_id, lease_token=lease.lease_token, status="succeeded",
+                output_payload=output, receipt=receipt, retryable_failure=retry,
+            )
+    stored = await read_row(database, "SELECT status, output_payload FROM image_agent_runs WHERE id = ?", run.run_id)
+    assert tuple(stored) == ("running", None)
 
 
-@pytest.mark.asyncio
-async def test_finish_image_agent_run_writes_failure_code_on_failure() -> None:
-    from sustainability_desk.material.intake.image_agent_ai import build_run_receipt
+async def test_promoted_layout_asset_retains_user_caption_and_projects_new_category(database, image_input):
+    report_id = image_input["report_id"]
 
-    context = _context()
-    receipt = build_run_receipt(
-        run_id=uuid4(), observation_run_id=None, attempt=1, context=context,
-        started_at=datetime.now(timezone.utc), failure_code="RuntimeError",
-    )
-    connection = _Connection()
-    await pipeline_dal.finish_image_agent_run(
-        _Pool(connection), run_id=uuid4(), lease_token=uuid4(),
-        status="failed", output_payload=None, receipt=receipt,
-    )
-    sql, args = connection.statements[0]
-    assert "update image_agent_runs" in sql
-    assert "RuntimeError" in args
+    async def promote(caption: str, category: str, fingerprint: str):
+        return await database.write(lambda connection: layout_asset_dal.promote_layout_asset_in_transaction(
+            connection, report_id=report_id, account_id=image_input["account_id"],
+            material_source_id=image_input["context"].source_revision.source_id,
+            caption=caption, alt_text="证书图片", width_px=800, height_px=600, category=category,
+            placement_scope_id="report-area:company_intro", fingerprint=fingerprint,
+        ))
 
-
-@pytest.mark.asyncio
-async def test_finish_image_agent_run_requeues_retryable_failure_by_attempt_budget() -> None:
-    from sustainability_desk.material.intake.image_agent_ai import build_run_receipt
-
-    context = _context()
-    receipt = build_run_receipt(
-        run_id=uuid4(), observation_run_id=None, attempt=1, context=context,
-        started_at=datetime.now(timezone.utc), failure_code="UnexpectedModelBehavior",
-    )
-    connection = _Connection()
-    await pipeline_dal.finish_image_agent_run(
-        _Pool(connection), run_id=uuid4(), lease_token=uuid4(),
-        status="failed", output_payload=None, receipt=receipt,
-        retryable_failure=True,
-    )
-    sql, args = connection.statements[0]
-    assert "case when $6::boolean and attempt < max_attempts" in sql
-    assert "then 'queued' else 'failed'" in sql
-    assert "then null else now()" in sql
-    assert args[-1] is True
-
-
-@pytest.mark.asyncio
-async def test_finish_image_agent_run_rejects_retryable_flag_on_success() -> None:
-    from sustainability_desk.material.intake.image_agent_ai import build_run_receipt
-
-    context = _context()
-    receipt = build_run_receipt(
-        run_id=uuid4(), observation_run_id="trace-1", attempt=1, context=context,
-        started_at=datetime.now(timezone.utc), dossier_fingerprint="c" * 64,
-    )
-    with pytest.raises(ValueError, match="retryable_failure"):
-        await pipeline_dal.finish_image_agent_run(
-            _Pool(_Connection()), run_id=uuid4(), lease_token=uuid4(),
-            status="succeeded", output_payload={"schema": "sustainability_desk.image_dossier.v1"},
-            receipt=receipt, retryable_failure=True,
-        )
-
-
-@pytest.mark.asyncio
-async def test_unfinished_image_agent_run_count_only_counts_queued_or_running() -> None:
-    connection = _Connection()
-    connection.fetchval_result = 2
-    count = await pipeline_dal.unfinished_image_agent_run_count(
-        _Pool(connection), account_id=uuid4(), report_id=uuid4(),
-    )
-    assert count == 2
-    sql = connection.statements[0][0]
-    assert "'queued', 'running'" in sql
-    assert "layout_asset" in sql
-
-
-@pytest.mark.asyncio
-async def test_never_enqueued_image_agent_binding_ids_requires_description_and_no_live_run() -> None:
-    """只找说明已填、且没有有效运行（无 run 或 superseded）的活跃排版素材。"""
-
-    binding_id = uuid4()
-    connection = _Connection([{"binding_id": binding_id}])
-    result = await pipeline_dal.never_enqueued_image_agent_binding_ids(
-        _Pool(connection), account_id=uuid4(), report_id=uuid4(),
-    )
-    assert result == (binding_id,)
-    sql = connection.statements[0][0]
-    assert "layout_asset" in sql
-    assert "btrim(declaration.description) <> ''" in sql
-    assert "current.status is null or current.status = 'superseded'" in sql
-
-
-@pytest.mark.asyncio
-async def test_material_pipeline_status_counts_image_runs_in_flight() -> None:
-    connection = _Connection(
-        [
-            {
-                "file_queued_or_running": 0,
-                "image_queued_or_running": 1,
-                "mapping_queued_or_running": 0,
-                "file_needs_attention": 0,
-                "mapping_needs_attention": 0,
-                "file_failed": 0,
-                "mapping_failed": 0,
-            }
-        ]
-    )
-    status = await pipeline_dal.material_pipeline_status(
-        _Pool(connection), account_id=uuid4(), report_id=uuid4(),
-    )
-    assert status.image_queued_or_running == 1
-    assert "from image_agent_runs" in connection.statements[0][0]
-
-
-@pytest.mark.asyncio
-async def test_promote_layout_asset_upserts_and_preserves_user_caption() -> None:
-    connection = _Connection([{"id": uuid4()}])
-    asset_id = await layout_asset_dal.promote_layout_asset(
-        _Pool(connection), report_id=uuid4(), account_id=uuid4(),
-        material_source_id=uuid4(), caption="ISO 14001 认证证书", alt_text="证书图片",
-        width_px=800, height_px=600, category="certificate_or_award",
-        placement_scope_id="report-area:company_intro", fingerprint="d" * 64,
-    )
-    assert asset_id is not None
-    sql, args = connection.statements[0]
-    assert "insert into evidence_assets" in sql
-    assert "on conflict (report_id, material_source_id) do update" in sql
-    assert "caption_source = 'agent'" in sql
-    assert "intended_use" not in sql or "'layout_asset'" in sql
-    # 识别类别随每次重跑覆盖写入,只用于素材归档与人工核对,不驱动生成分支。
-    assert "category = excluded.category" in sql
-    assert "certificate_or_award" in args
-    assert "structured_chart" not in sql
-    assert "render_preference" not in sql
-
-
-def _layout_asset_row(**overrides):
-    now = datetime.now(timezone.utc)
-    row = {
-        "id": uuid4(), "material_source_id": uuid4(),
-        "placement_scope_id": "report-area:governance", "category": "other",
-        "caption": "组织架构图", "caption_source": "agent", "alt_text": "组织架构图替代文本",
-        "certificate_fact": None,
-        "version": 2, "fingerprint": "e" * 64, "width_px": 1200, "height_px": 800,
-        "created_at": now, "updated_at": now, "binding_created_at": now,
-    }
-    row.update(overrides)
-    return row
-
-
-@pytest.mark.asyncio
-async def test_current_layout_asset_records_project_category() -> None:
-    connection = _Connection([_layout_asset_row(), _layout_asset_row(category=None)])
-    records = await layout_asset_dal.current_layout_asset_records(
-        _Pool(connection), uuid4(),
-    )
-    assert [record.category for record in records] == ["other", None]
-    sql = connection.statements[0][0]
-    assert "asset.category" in sql
-    assert "render_preference" not in sql
-    assert "structured_chart" not in sql
-
-
-@pytest.mark.asyncio
-async def test_list_layout_assets_for_report_projects_category() -> None:
-    connection = _Connection([_layout_asset_row(category="photo")])
-    records = await layout_asset_dal.list_layout_assets_for_report(
-        _Pool(connection), uuid4(),
-    )
-    assert records[0].category == "photo"
-    assert "category" in connection.statements[0][0]
-
-
-@pytest.mark.asyncio
-async def test_update_layout_asset_caption_marks_source_as_user() -> None:
-    connection = _Connection()
+    asset_id = await promote("ISO 14001 认证证书", "certificate_or_award", "d" * 64)
     await layout_asset_dal.update_layout_asset_caption(
-        _Pool(connection), report_id=uuid4(), asset_id=uuid4(), caption="用户改写的题注",
+        database, report_id=report_id, asset_id=asset_id, caption="用户改写的题注",
     )
-    sql, args = connection.statements[0]
-    assert "caption_source = 'user'" in sql
-    assert "用户改写的题注" in args
+    assert await promote("模型重新识别的题注", "photo", "e" * 64) == asset_id
+
+    for read_assets in (layout_asset_dal.current_layout_asset_records, layout_asset_dal.list_layout_assets_for_report):
+        (asset,) = await read_assets(database, report_id)
+        assert asset.asset_id == asset_id
+        assert asset.version == 2
+        assert asset.caption_source == "user" and asset.caption == "用户改写的题注"
+        assert asset.category == "photo"
 
 
 # ---------------------------------------------------------------------------

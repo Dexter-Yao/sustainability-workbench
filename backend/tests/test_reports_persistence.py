@@ -2,64 +2,33 @@
 # ABOUTME: 本地栈未启动时整组跳过；测试 Account/身份/Grant 在夹具内自建自清。
 from __future__ import annotations
 
+from sustainability_desk.contract.stored_report_state import StoredReportStateV4
+
+from sqlite_test_support import insert_account, read_value, read_rows, write_sql
+
 from dataclasses import dataclass
 from uuid import UUID, uuid4
 
-import asyncpg
 import httpx
 import pytest
 from httpx import ASGITransport
 
-from sustainability_desk.api.app import app
+from sqlite_test_support import app
 from sustainability_desk.api.auth import AuthenticatedUser, current_user
 from sustainability_desk.contract.contract_version import contract_version
 from sustainability_desk.persistence import reports as dal
-from sustainability_desk.persistence.db import _init_connection, get_pool
+from sustainability_desk.persistence.db import get_database
 from knowledge_package_fixtures import SSE_PACKAGE, SSE_REPORT_PROFILE_ID
 
-LOCAL_DB = "postgresql://postgres:postgres@127.0.0.1:54322/postgres"
 
 STATE_V4 = {"version": 4, "fields": {}, "intakeItems": {}, "generatedBlocks": {}, "tableBlocks": {}}
 
 
 @pytest.fixture
-async def pool():
-    try:
-        p = await asyncpg.create_pool(LOCAL_DB, min_size=1, max_size=3, init=_init_connection, timeout=3)
-    except OSError:
-        pytest.skip("本地 Supabase 栈未启动")
-    yield p
-    await p.close()
-
-
-@pytest.fixture
-async def users(pool):
-    principals = []
-    for index in range(2):
-        subject = uuid4()
-        await pool.execute("insert into auth.users (id) values ($1)", subject)
-        account_id = await pool.fetchval(
-            "insert into accounts (email) values ($1) returning id",
-            f"reports-{subject}@example.edu.cn",
-        )
-        await pool.execute(
-            "insert into account_identities (account_id, identity_issuer, identity_subject) values ($1, 'primary', $2)",
-            account_id,
-            subject,
-        )
-        await pool.execute(
-            """
-            insert into account_entitlement_grants
-              (account_id, profile_id, starts_at, ends_at, granted_by, reason)
-            values ($1, 'local_single_user@1', now(), now() + interval '1 year', 'test', 'integration_test')
-            """,
-            account_id,
-        )
-        principals.append(Principal(subject, account_id))
-    yield tuple(principals)
-    for principal in principals:
-        await pool.execute("delete from accounts where id = $1", principal.account_id)
-        await pool.execute("delete from auth.users where id = $1", principal.subject)
+async def users(database, workbench):
+    owner = workbench[1].account_id
+    other = await insert_account(database)
+    return Principal(owner, owner), Principal(other, other)
 
 
 @dataclass(frozen=True)
@@ -68,69 +37,69 @@ class Principal:
     account_id: UUID
 
 
-async def _create(pool, principal, title="测试报告"):
+async def _create(database, principal, title="测试报告"):
     return await dal.create_report(
-        pool,
+        database,
         account_id=principal.account_id,
         title=title,
         report_type="lightweight",
         report_profile_id="sse_zh_hans@1",
         data_classification="customer",
         contract_version=contract_version(SSE_PACKAGE),
-        initial_state=STATE_V4,
-        active_scope_limit=1,
-        profile_id="local_single_user@1",
+        initial_state=StoredReportStateV4.model_validate(STATE_V4),
+
+
     )
 
 
-async def test_create_report_writes_state_and_event(pool, users):
+async def test_create_report_writes_state_and_event(database, users):
     owner, _ = users
-    summary = await _create(pool, owner)
+    summary = await _create(database, owner)
     assert summary.contract_version == contract_version(SSE_PACKAGE)
     assert summary.report_type == "lightweight" and summary.report_profile_id == "sse_zh_hans@1"
     assert summary.data_classification == "customer"
 
-    state = await dal.get_state(pool, owner.account_id, summary.id)
+    state = await dal.get_state(database, owner.account_id, summary.id)
     assert state.state_seq == 1 and state.state["version"] == 4
 
-    events = await pool.fetch(
-        "select event_type from report_events where report_id = $1 order by id", summary.id
+    events = await read_rows(database,
+        "select event_type from report_events where report_id = ?1 order by id", summary.id
     )
     assert [e["event_type"] for e in events] == ["report_created"]
 
 
-async def test_put_state_optimistic_lock(pool, users):
+async def test_put_state_optimistic_lock(database, users):
     owner, _ = users
-    summary = await _create(pool, owner, "锁测试")
-    new_seq = await dal.put_state(pool, owner.account_id, summary.id, {**STATE_V4, "fields": {"a": 1}}, base_seq=1)
+    summary = await _create(database, owner, "锁测试")
+    new_seq = await dal.put_state(database, owner.account_id, summary.id, {**STATE_V4, "fields": {"a": 1}}, base_seq=1)
     assert new_seq == 2
     with pytest.raises(dal.StateConflictError):
-        await dal.put_state(pool, owner.account_id, summary.id, STATE_V4, base_seq=1)
+        await dal.put_state(database, owner.account_id, summary.id, STATE_V4, base_seq=1)
 
 
 async def test_generic_put_cannot_overwrite_structured_input_freshness(
-    pool,
+    database,
     users,
 ):
     owner, _ = users
-    summary = await _create(pool, owner, "结构化输入 owner 测试")
+    summary = await _create(database, owner, "结构化输入 owner 测试")
     authoritative = "a" * 64
-    raw = await pool.fetchval(
-        "select state from report_states where report_id = $1",
+    raw = await read_value(database,
+        "select state AS \"state [JSON_TEXT]\" from report_states where report_id = ?1",
         summary.id,
     )
     raw["structuredInputFreshness"] = {
         "assessmentContextFingerprint": authoritative,
         "quantitativeMetricsContextFingerprint": None,
     }
-    await pool.execute(
-        "update report_states set state = $1 where report_id = $2",
+    await write_sql(database,
+        "update report_states set state = ?1 where report_id = ?2",
         raw,
         summary.id,
     )
 
     await dal.put_state(
-        pool,
+        database,
         owner.account_id,
         summary.id,
         {
@@ -143,37 +112,37 @@ async def test_generic_put_cannot_overwrite_structured_input_freshness(
         base_seq=1,
     )
 
-    stored = await dal.get_state(pool, owner.account_id, summary.id)
+    stored = await dal.get_state(database, owner.account_id, summary.id)
     assert stored.state["structuredInputFreshness"] == {
         "assessmentContextFingerprint": authoritative,
         "quantitativeMetricsContextFingerprint": None,
     }
 
 
-async def test_owner_isolation_and_archive(pool, users):
+async def test_owner_isolation_and_archive(database, users):
     owner, other = users
-    summary = await _create(pool, owner, "隔离测试")
-    assert await dal.list_reports(pool, other.account_id) == []
+    summary = await _create(database, owner, "隔离测试")
+    assert await dal.list_reports(database, other.account_id) == []
     with pytest.raises(dal.ReportNotFoundError):
-        await dal.get_state(pool, other.account_id, summary.id)
+        await dal.get_state(database, other.account_id, summary.id)
 
-    await dal.archive_report(pool, owner.account_id, summary.id)
-    archived = await dal.list_reports(pool, owner.account_id)
+    await dal.archive_report(database, owner.account_id, summary.id)
+    archived = await dal.list_reports(database, owner.account_id)
     assert len(archived) == 1 and archived[0].status == "archived"
     with pytest.raises(dal.ReportNotFoundError):
-        await dal.get_state(pool, owner.account_id, summary.id)
+        await dal.get_state(database, owner.account_id, summary.id)
 
     # 删除对用户不可撤销：不提供恢复入口，报告行保留仅为承载审计事件。
-    events = await pool.fetch(
-        "select event_type from report_events where report_id = $1 order by id", summary.id
+    events = await read_rows(database,
+        "select event_type from report_events where report_id = ?1 order by id", summary.id
     )
     assert [event["event_type"] for event in events][-1:] == ["report_archived"]
 
 
-async def test_router_endpoints_with_conflict_409(pool, users):
+async def test_router_endpoints_with_conflict_409(database, users):
     owner, _ = users
-    app.dependency_overrides[get_pool] = lambda: pool
-    app.dependency_overrides[current_user] = lambda: AuthenticatedUser(subject=owner.subject, email=None)
+    app.dependency_overrides[get_database] = lambda: database
+    app.dependency_overrides[current_user] = lambda: AuthenticatedUser(account_id=owner.subject)
     try:
         transport = ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
@@ -284,10 +253,10 @@ async def test_router_endpoints_with_conflict_409(pool, users):
         app.dependency_overrides.clear()
 
 
-async def test_put_state_rejects_invalid_reader_feedback_email(pool, users):
+async def test_put_state_rejects_invalid_reader_feedback_email(database, users):
     owner, _ = users
-    app.dependency_overrides[get_pool] = lambda: pool
-    app.dependency_overrides[current_user] = lambda: AuthenticatedUser(subject=owner.subject, email=None)
+    app.dependency_overrides[get_database] = lambda: database
+    app.dependency_overrides[current_user] = lambda: AuthenticatedUser(account_id=owner.subject)
     try:
         transport = ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
@@ -334,47 +303,47 @@ async def test_put_state_rejects_invalid_reader_feedback_email(pool, users):
         app.dependency_overrides.clear()
 
 
-async def test_archive_returns_uploaded_file_paths_for_purge(pool, users):
+async def test_archive_returns_uploaded_file_paths_for_purge(database, users):
     """删除报告必须交出上传文件的对象路径，否则文件在存储里无限期留存。
 
     报告行保留是为了承载审计事件（report_events 经外键绑在它上面），
     但用户上传的文件既占存储又含原始资料，必须真删；DAL 交出路径、API 边界执行删除。
     """
     owner, _ = users
-    summary = await _create(pool, owner, "含资料的报告")
+    summary = await _create(database, owner, "含资料的报告")
     workspace_id = uuid4()
-    await pool.execute(
+    await write_sql(database,
         """
         insert into material_workspaces
           (id, report_id, account_id, adapter_id, contract_version, status)
-        values ($1, $2, $3, 'material_intake@1', $4, 'active')
+        values (?1, ?2, ?3, 'material_intake@1', ?4, 'active')
         """,
         workspace_id, summary.id, owner.account_id, contract_version(SSE_PACKAGE),
     )
     object_path = f"{owner.account_id}/{workspace_id}/{uuid4()}.pdf"
-    await pool.execute(
+    await write_sql(database,
         """
         insert into material_sources
           (workspace_id, account_id, source_label, original_filename, object_path,
            kind, media_type, size_bytes, sha256)
-        values ($1, $2, '测试资料', 'a.pdf', $3, 'pdf', 'application/pdf', 10, $4)
+        values (?1, ?2, '测试资料', 'a.pdf', ?3, 'pdf', 'application/pdf', 10, ?4)
         """,
         workspace_id, owner.account_id, object_path, "0" * 64,
     )
 
-    purgeable = await dal.archive_report(pool, owner.account_id, summary.id)
+    purgeable = await dal.archive_report(database, owner.account_id, summary.id)
 
     assert object_path in purgeable, "删除报告未交出上传文件路径，文件将永远留在存储里"
 
 
-async def test_archive_without_files_returns_nothing_to_purge(pool, users):
+async def test_archive_without_files_returns_nothing_to_purge(database, users):
     owner, _ = users
-    summary = await _create(pool, owner, "无资料的报告")
+    summary = await _create(database, owner, "无资料的报告")
 
-    assert await dal.archive_report(pool, owner.account_id, summary.id) == ()
+    assert await dal.archive_report(database, owner.account_id, summary.id) == ()
 
 
-async def test_put_state_validates_what_actually_persists(pool, users):
+async def test_put_state_validates_what_actually_persists(database, users):
     """范围校验必须作用于锁内覆盖之后的落库状态，而不是请求体。
 
     put_state 会用锁内权威值覆盖 assessmentInput 等四个字段。若校验请求体，
@@ -382,11 +351,11 @@ async def test_put_state_validates_what_actually_persists(pool, users):
     也可能放行锁内已有的越界事实。
     """
     owner, _ = users
-    summary = await _create(pool, owner, "校验目标测试")
+    summary = await _create(database, owner, "校验目标测试")
     seen: list[dal.StoredReportStateV4] = []
 
     await dal.put_state(
-        pool,
+        database,
         owner.account_id,
         summary.id,
         {**STATE_V4, "fields": {"company_registered_name": "某公司"}},
@@ -400,17 +369,17 @@ async def test_put_state_validates_what_actually_persists(pool, users):
     assert seen[0].fields["company_registered_name"] == "某公司"
 
 
-async def test_put_state_rejection_prevents_the_write(pool, users):
+async def test_put_state_rejection_prevents_the_write(database, users):
     """校验器抛错必须阻断写入，而不是先落库再报错。"""
     owner, _ = users
-    summary = await _create(pool, owner, "拒绝写入测试")
+    summary = await _create(database, owner, "拒绝写入测试")
 
     def reject(_state: dal.StoredReportStateV4) -> None:
         raise ValueError("超出范围")
 
     with pytest.raises(ValueError):
         await dal.put_state(
-            pool,
+            database,
             owner.account_id,
             summary.id,
             {**STATE_V4, "fields": {"company_registered_name": "不该落库"}},
@@ -418,12 +387,12 @@ async def test_put_state_rejection_prevents_the_write(pool, users):
             validate=reject,
         )
 
-    stored = await dal.get_state(pool, owner.account_id, summary.id)
+    stored = await dal.get_state(database, owner.account_id, summary.id)
     assert stored.state["fields"] == {}, "校验失败后仍写入了数据"
     assert stored.state_seq == 1
 
 
-async def test_generic_channel_cannot_erase_server_owned_fields(pool, users):
+async def test_generic_channel_cannot_erase_server_owned_fields(database, users):
     """generic 客户端通道抹不掉服务端拥有的字段——该缺陷的执行性防护。
 
     缺陷形态：前端整体 PUT 时基线陈旧，body 里
@@ -434,11 +403,11 @@ async def test_generic_channel_cannot_erase_server_owned_fields(pool, users):
     保全必须与 CAS 同事务同行锁——锁内旧值定义上不可能陈旧。
     """
     owner, _ = users
-    summary = await _create(pool, owner, "服务端拥有字段保全")
+    summary = await _create(database, owner, "服务端拥有字段保全")
 
     # 专用写入器写入编排事实（等价于 PATCH /primary-input-mode）。
     seq = await dal.put_state(
-        pool,
+        database,
         owner.account_id,
         summary.id,
         {**STATE_V4, "meta": {"primaryInputMode": "questions"}},
@@ -448,31 +417,31 @@ async def test_generic_channel_cannot_erase_server_owned_fields(pool, users):
 
     # generic 通道用陈旧基线整体 PUT：meta 里该字段为 null。
     seq = await dal.put_state(
-        pool,
+        database,
         owner.account_id,
         summary.id,
         {**STATE_V4, "meta": {"primaryInputMode": None}},
         seq,
     )
 
-    stored = await dal.get_lightweight_v4_snapshot(pool, owner.account_id, summary.id)
+    stored = await dal.get_lightweight_v4_snapshot(database, owner.account_id, summary.id)
     assert stored.state.meta is not None
     assert stored.state.meta.primaryInputMode == "questions", (
         "generic 通道抹掉了服务端拥有的编排事实——保全失效"
     )
 
 
-async def test_declared_writer_can_write_its_own_field(pool, users):
+async def test_declared_writer_can_write_its_own_field(database, users):
     """声明了 writes 的专用写入器必须写得进去，否则保全会挡住它自己。
 
     这是「无差别加保全」的坑：primary-input-mode 端点自身就经 put_state 写入，
     若不区分调用方意图，保全会把它要写的新值一并覆盖掉。
     """
     owner, _ = users
-    summary = await _create(pool, owner, "专用写入器可写")
+    summary = await _create(database, owner, "专用写入器可写")
 
     seq = await dal.put_state(
-        pool,
+        database,
         owner.account_id,
         summary.id,
         {**STATE_V4, "meta": {"primaryInputMode": "questions"}},
@@ -481,7 +450,7 @@ async def test_declared_writer_can_write_its_own_field(pool, users):
     )
     # 同一写入器可以改写自己的字段（用户切换填报方式）。
     await dal.put_state(
-        pool,
+        database,
         owner.account_id,
         summary.id,
         {**STATE_V4, "meta": {"primaryInputMode": "materials"}},
@@ -489,19 +458,19 @@ async def test_declared_writer_can_write_its_own_field(pool, users):
         writes=frozenset({"meta.primaryInputMode"}),
     )
 
-    stored = await dal.get_lightweight_v4_snapshot(pool, owner.account_id, summary.id)
+    stored = await dal.get_lightweight_v4_snapshot(database, owner.account_id, summary.id)
     assert stored.state.meta is not None
     assert stored.state.meta.primaryInputMode == "materials"
 
 
-async def test_put_state_rejects_undeclared_write_target(pool, users):
+async def test_put_state_rejects_undeclared_write_target(database, users):
     """writes 只接受已登记为服务端拥有的字段，拼错或越界立即 fail-loud。"""
     owner, _ = users
-    summary = await _create(pool, owner, "写入声明校验")
+    summary = await _create(database, owner, "写入声明校验")
 
     with pytest.raises(ValueError):
         await dal.put_state(
-            pool,
+            database,
             owner.account_id,
             summary.id,
             STATE_V4,
@@ -510,7 +479,7 @@ async def test_put_state_rejects_undeclared_write_target(pool, users):
         )
 
 
-async def test_create_report_resolves_explicit_profile_and_rejects_unknown(pool, users):
+async def test_create_report_resolves_explicit_profile_and_rejects_unknown(database, users):
     """`report_profile_id` selects the knowledge package; omitted → the report-type default.
 
     Unknown or malformed ids are request errors (422) with a stable user message, never a
@@ -518,8 +487,8 @@ async def test_create_report_resolves_explicit_profile_and_rejects_unknown(pool,
     change its standards framework and language behind the user's back.
     """
     owner, _ = users
-    app.dependency_overrides[get_pool] = lambda: pool
-    app.dependency_overrides[current_user] = lambda: AuthenticatedUser(subject=owner.subject, email=None)
+    app.dependency_overrides[get_database] = lambda: database
+    app.dependency_overrides[current_user] = lambda: AuthenticatedUser(account_id=owner.subject)
     try:
         transport = ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:

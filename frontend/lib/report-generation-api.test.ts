@@ -1,3 +1,4 @@
+// @vitest-environment happy-dom
 // ABOUTME: 报告级生成前端 API 的 parse-first、显式命令、轮询与客户交付边界测试。
 // ABOUTME: 测试证明页面只消费服务端运行投影，且内部审计包无法进入客户下载路径。
 
@@ -13,7 +14,6 @@ import {
   type ReportGeneration,
 } from "./report-generation-api";
 
-vi.mock("./supabase", () => ({ accessToken: async () => "test-token" }));
 
 const reportId = "00000000-0000-4000-8000-000000000001";
 const runId = "00000000-0000-4000-8000-000000000002";

@@ -4,23 +4,20 @@
 # ABOUTME(en): Missing mapping or Grant, expiry and unknown Profile fail closed; report services never read grants.
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from uuid import UUID
 
-import asyncpg
 
 from sustainability_desk.accounts.entitlement_profiles import EntitlementProfile, require_profile
 from sustainability_desk.accounts.report_execution_scope import execution_scope_for_profile
 from sustainability_desk.contract.report_profiles import (
     DEFAULT_CUSTOMER_REPORT_TYPE,
-    ReportType,
     default_report_profile_id,
     knowledge_package_for_profile,
 )
 from sustainability_desk.contract.topic_registry import all_report_sections
 
-PRIMARY_IDENTITY_ISSUER = "primary"
 INTERNAL_AUDIT_REVIEWER_PERMISSION = "internal_audit_reviewer"
 
 
@@ -129,108 +126,6 @@ class AccountContext:
         }
 
 
-def _account_context(row: asyncpg.Record) -> AccountContext:
-    """把已限定为唯一当前 Grant 的数据库行解析为 Account 能力事实。"""
-
-    if row["grant_id"] is None:
-        raise AccountEntitlementError(str(row["account_id"]))
-    try:
-        profile = require_profile(row["profile_id"])
-    except ValueError as exc:
-        raise AccountEntitlementError(str(row["account_id"])) from exc
-    return AccountContext(
-        account_id=row["account_id"],
-        email=row["email"],
-        organization_name=row["organization_name"],
-        status=row["status"],
-        registered_at=row["registered_at"],
-        last_active_at=row["last_active_at"],
-        grant_id=row["grant_id"],
-        profile_id=row["profile_id"],
-        starts_at=row["starts_at"],
-        ends_at=row["ends_at"],
-        profile=profile,
-        onboarding_seen=tuple(row["onboarding_seen"] or ()),
-    )
-
-
-async def get_account_context(pool: asyncpg.Pool, subject: UUID) -> AccountContext:
-    row = await pool.fetchrow(
-        """
-        select a.id as account_id, a.email, a.organization_name, a.status,
-               a.registered_at, a.last_active_at, a.onboarding_seen, g.id as grant_id,
-               g.profile_id, g.starts_at, g.ends_at
-        from account_identities i
-        join accounts a on a.id = i.account_id
-        left join account_entitlement_grants g
-          on g.account_id = a.id and g.ended_at is null
-        where i.identity_issuer = $1 and i.identity_subject = $2
-        """,
-        PRIMARY_IDENTITY_ISSUER,
-        subject,
-    )
-    if row is None:
-        raise AccountNotFoundError(str(subject))
-    return _account_context(row)
-
-
-async def get_account_context_for_account(
-    pool: asyncpg.Pool, account_id: UUID
-) -> AccountContext:
-    """供无认证主体的后台任务按 Account 重新裁决当前权益。"""
-
-    row = await pool.fetchrow(
-        """
-        select a.id as account_id, a.email, a.organization_name, a.status,
-               a.registered_at, a.last_active_at, a.onboarding_seen, g.id as grant_id,
-               g.profile_id, g.starts_at, g.ends_at
-        from accounts a
-        left join account_entitlement_grants g
-          on g.account_id = a.id and g.ended_at is null
-        where a.id = $1
-        """,
-        account_id,
-    )
-    if row is None:
-        raise AccountNotFoundError(str(account_id))
-    return _account_context(row)
-
-
-async def has_account_permission(
-    pool: asyncpg.Pool,
-    *,
-    account_id: UUID,
-    permission: str,
-) -> bool:
-    """读取运营权限；权限独立于 Grant，避免客户权益意外获得内部审阅能力。"""
-
-    return bool(
-        await pool.fetchval(
-            """
-            select 1 from account_operator_permissions
-            where account_id = $1 and permission = $2
-            """,
-            account_id,
-            permission,
-        )
-    )
-
-
-async def touch_account_activity(
-    pool: asyncpg.Pool, context: AccountContext
-) -> AccountContext:
-    """应用启动时至多每日更新一次活跃时间，避免每个 API 请求制造写放大。"""
-    touched_at = await pool.fetchval(
-        """
-        update accounts set last_active_at = now()
-        where id = $1 and last_active_at < now() - interval '24 hours'
-        returning last_active_at
-        """,
-        context.account_id,
-    )
-    return replace(context, last_active_at=touched_at) if touched_at else context
-
-
 def effective_report_profile(
     context: AccountContext,
     *,
@@ -300,12 +195,3 @@ def report_capabilities(
             scope.allowed_report_artifact_kinds
         ),
     }
-
-
-async def require_report_creation(
-    pool: asyncpg.Pool, subject: UUID, report_type: ReportType
-) -> AccountContext:
-    context = await get_account_context(pool, subject)
-    if not context.capabilities()["can_create_report"] or report_type != "lightweight":
-        raise CapabilityDeniedError("当前账户不能创建该类型报告")
-    return context

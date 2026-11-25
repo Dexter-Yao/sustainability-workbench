@@ -11,18 +11,17 @@ from datetime import datetime, timezone
 from functools import lru_cache
 from hashlib import sha256
 import json
-import os
 from pathlib import Path
 import zipfile
 from uuid import UUID, uuid4
 
-import asyncpg
+from sustainability_desk.persistence.sqlite_db import SQLiteDatabase
 
+from sustainability_desk.persistence.sqlite_accounts import read_account_context
 from sustainability_desk.accounts.service import (
     AccountEntitlementError,
     AccountNotFoundError,
     effective_report_scope,
-    get_account_context_for_account,
     report_capabilities,
 )
 from sustainability_desk.accounts.entitlement_profiles import ReportScopeKind
@@ -216,17 +215,8 @@ REPORT_GENERATION_HARNESS_VERSION = "sustainability_desk.lightweight-generation-
 
 
 def report_artifact_root() -> Path:
-    """返回报告交付物的私有根目录；非本机环境必须由受限环境文件指定。"""
-
-    configured = os.getenv("SUSTAINABILITY_DESK_REPORT_ARTIFACT_ROOT")
-    if not configured:
-        return DEFAULT_ARTIFACT_ROOT
-    root = Path(configured)
-    if not root.is_absolute():
-        raise ReportGenerationServiceError(
-            "SUSTAINABILITY_DESK_REPORT_ARTIFACT_ROOT 必须是绝对路径"
-        )
-    return root
+    """Return the standalone workbench's private delivery directory."""
+    return persistence_settings().artifact_root
 
 
 class ReportGenerationServiceError(RuntimeError):
@@ -382,7 +372,7 @@ def _unfinished_file_work_message(
 
 
 async def _reenqueue_missing_file_agent_runs(
-    pool: asyncpg.Pool,
+    database: SQLiteDatabase,
     *,
     account_id: UUID,
     report_id: UUID,
@@ -399,7 +389,7 @@ async def _reenqueue_missing_file_agent_runs(
     )
 
     workspace = await material_dal.get_workspace_by_report(
-        pool,
+        database,
         account_id=account_id,
         report_id=report_id,
     )
@@ -408,7 +398,7 @@ async def _reenqueue_missing_file_agent_runs(
     for binding_id in binding_ids:
         try:
             await enqueue_file_agent_for_binding(
-                pool,
+                database,
                 account_id=account_id,
                 report_id=report_id,
                 workspace_id=workspace.id,
@@ -423,7 +413,7 @@ async def _reenqueue_missing_file_agent_runs(
 
 
 async def _reenqueue_missing_image_agent_runs(
-    pool: asyncpg.Pool,
+    database: SQLiteDatabase,
     *,
     account_id: UUID,
     report_id: UUID,
@@ -441,7 +431,7 @@ async def _reenqueue_missing_image_agent_runs(
     )
 
     workspace = await material_dal.get_workspace_by_report(
-        pool,
+        database,
         account_id=account_id,
         report_id=report_id,
     )
@@ -450,7 +440,7 @@ async def _reenqueue_missing_image_agent_runs(
     for binding_id in binding_ids:
         try:
             await enqueue_image_agent_for_binding(
-                pool,
+                database,
                 account_id=account_id,
                 report_id=report_id,
                 workspace_id=workspace.id,
@@ -465,7 +455,7 @@ async def _reenqueue_missing_image_agent_runs(
 
 
 async def enqueue_report_generation(
-    pool: asyncpg.Pool,
+    database: SQLiteDatabase,
     *,
     account_id: UUID,
     report_id: UUID,
@@ -474,12 +464,12 @@ async def enqueue_report_generation(
     """冻结当前资料版本并幂等建立一次显式生成或更新运行。"""
 
     execution_scope = await _current_generation_scope(
-        pool,
+        database,
         account_id=account_id,
         report_id=report_id,
     )
     report_snapshot = await reports_dal.get_lightweight_v4_snapshot(
-        pool,
+        database,
         account_id,
         report_id,
     )
@@ -494,13 +484,13 @@ async def enqueue_report_generation(
         )
     )
     existing_workspace = await material_dal.get_workspace_by_report(
-        pool,
+        database,
         account_id=account_id,
         report_id=report_id,
     )
     file_declarations = (
         await material_dal.list_report_file_declarations(
-            pool,
+            database,
             account_id=account_id,
             workspace_id=existing_workspace.id,
         )
@@ -535,7 +525,7 @@ async def enqueue_report_generation(
             f"{', '.join(blocker.label for blocker in preparation_blockers)}"
         )
     await _ensure_generation_workspace(
-        pool,
+        database,
         account_id=account_id,
         report_id=report_id,
         report_contract_version=report_snapshot.contract_version,
@@ -544,7 +534,7 @@ async def enqueue_report_generation(
     # 从未形成 succeeded/needs_attention 的 File Agent 结果，也一律拒绝生成；
     # 零文件报告没有 active 语义资料，不受影响。
     unfinished_files = await pipeline_dal.unfinished_file_agent_work(
-        pool,
+        database,
         account_id=account_id,
         report_id=report_id,
     )
@@ -552,13 +542,13 @@ async def enqueue_report_generation(
     # 用户无从修复也无法从界面看出——就地补入队自愈，而不是让报告永久卡死。
     if unfinished_files.never_enqueued_binding_ids:
         await _reenqueue_missing_file_agent_runs(
-            pool,
+            database,
             account_id=account_id,
             report_id=report_id,
             binding_ids=unfinished_files.never_enqueued_binding_ids,
         )
         unfinished_files = await pipeline_dal.unfinished_file_agent_work(
-            pool,
+            database,
             account_id=account_id,
             report_id=report_id,
         )
@@ -569,13 +559,13 @@ async def enqueue_report_generation(
     # 说明已填却从未入队的素材是产品自身的遗漏（说明保存时入队失败只记日志），
     # 生成前就地补入队，使图片能进入本次生成的放置。
     never_enqueued_images = await pipeline_dal.never_enqueued_image_agent_binding_ids(
-        pool,
+        database,
         account_id=account_id,
         report_id=report_id,
     )
     if never_enqueued_images:
         await _reenqueue_missing_image_agent_runs(
-            pool,
+            database,
             account_id=account_id,
             report_id=report_id,
             binding_ids=never_enqueued_images,
@@ -583,7 +573,7 @@ async def enqueue_report_generation(
     # 素材图片识别只在 queued/running 时阻断；failed 不阻断——图片是排版增强,
     # 识别失败的素材跳过放置并在上传页提示,不构成语义正确性输入。
     unfinished_images = await pipeline_dal.unfinished_image_agent_run_count(
-        pool,
+        database,
         account_id=account_id,
         report_id=report_id,
     )
@@ -593,7 +583,7 @@ async def enqueue_report_generation(
         )
 
     snapshot_id = await synchronize_mapping_runs(
-        pool,
+        database,
         account_id=account_id,
         report_id=report_id,
     )
@@ -604,7 +594,7 @@ async def enqueue_report_generation(
             "资料与报告范围的匹配尚未建立，请稍候重试；若反复出现请重新确认资料集。"
         )
     material_snapshot = await pipeline_dal.get_material_set_snapshot(
-        pool,
+        database,
         account_id=account_id,
         report_id=report_id,
         snapshot_id=snapshot_id,
@@ -614,7 +604,7 @@ async def enqueue_report_generation(
     # 客户端给出的 id 必须是当前环境可选（凭据齐备）的注册条目，判据与 build_model 同源。
     model_id = resolve_selected_model_id(request.model_id)
     layout_asset_records = await layout_asset_dal.current_layout_asset_records(
-        pool,
+        database,
         report_id,
     )
     input_fingerprint = _fingerprint(
@@ -647,7 +637,7 @@ async def enqueue_report_generation(
         }
     )
     run = await generation_dal.enqueue_generation(
-        pool,
+        database,
         run_id=uuid4(),
         account_id=account_id,
         report_id=report_id,
@@ -662,7 +652,7 @@ async def enqueue_report_generation(
 
 
 async def _current_generation_scope(
-    pool: asyncpg.Pool,
+    database: SQLiteDatabase,
     *,
     account_id: UUID,
     report_id: UUID,
@@ -670,8 +660,8 @@ async def _current_generation_scope(
     """在入队和 worker 提交前按当前 Grant 重新裁决报告生成范围。"""
 
     try:
-        context = await get_account_context_for_account(pool, account_id)
-        summary = await reports_dal.get_report_summary(pool, account_id, report_id)
+        context = await read_account_context(database, account_id)
+        summary = await reports_dal.get_report_summary(database, account_id, report_id)
     except (AccountNotFoundError, AccountEntitlementError) as error:
         raise ReportGenerationServiceError("Account 权益状态异常") from error
     capabilities = report_capabilities(
@@ -689,7 +679,7 @@ async def _current_generation_scope(
 
 
 async def _ensure_generation_workspace(
-    pool: asyncpg.Pool,
+    database: SQLiteDatabase,
     *,
     account_id: UUID,
     report_id: UUID,
@@ -698,7 +688,7 @@ async def _ensure_generation_workspace(
     """确保显式生成也可从零文件状态进入同一资料快照主链。"""
 
     workspace = await material_dal.get_or_create_workspace(
-        pool,
+        database,
         account_id=account_id,
         report_id=report_id,
         adapter_id=LightweightReportInputAdapter.adapter_id,
@@ -982,7 +972,7 @@ def _layout_image_width_cm(
 
 
 async def resolve_layout_images(
-    pool: asyncpg.Pool,
+    database: SQLiteDatabase,
     *,
     account_id: UUID,
     report_id: UUID,
@@ -1001,7 +991,7 @@ async def resolve_layout_images(
         return {}
     record_by_asset = {str(record.asset_id): record for record in records}
     workspace = await material_dal.get_workspace_by_report(
-        pool,
+        database,
         account_id=account_id,
         report_id=report_id,
     )
@@ -1015,7 +1005,7 @@ async def resolve_layout_images(
                 continue
             figure_kind: FigureKind = "evidence_image"
             source = await material_dal.get_source(
-                pool,
+                database,
                 account_id=account_id,
                 workspace_id=workspace.id,
                 source_id=record.material_source_id,
@@ -1047,7 +1037,7 @@ async def resolve_layout_images(
 
 
 async def _load_layout_image_review_inputs(
-    pool: asyncpg.Pool,
+    database: SQLiteDatabase,
     *,
     account_id: UUID,
     report_id: UUID,
@@ -1063,14 +1053,14 @@ async def _load_layout_image_review_inputs(
     if not state.imageBlocks:
         return ()
     workspace = await material_dal.get_workspace_by_report(
-        pool, account_id=account_id, report_id=report_id
+        database, account_id=account_id, report_id=report_id
     )
     if workspace is None:
         return ()
-    records = await layout_asset_dal.current_layout_asset_records(pool, report_id)
+    records = await layout_asset_dal.current_layout_asset_records(database, report_id)
     record_by_asset = {str(record.asset_id): record for record in records}
     declarations = await material_dal.list_report_file_declarations(
-        pool, account_id=account_id, workspace_id=workspace.id
+        database, account_id=account_id, workspace_id=workspace.id
     )
     by_source: dict[UUID, tuple] = {}
     for source, binding, declaration in declarations:
@@ -1287,7 +1277,7 @@ def _write_internal_audit_zip(
 
 
 async def _build_artifacts(
-    pool: asyncpg.Pool,
+    database: SQLiteDatabase,
     *,
     lease: generation_dal.ReportGenerationLease,
     planned_revision: generation_dal.PlannedReportRevision,
@@ -1395,19 +1385,19 @@ async def _build_artifacts(
     )
     dossier_ids = tuple(member.dossier_id for member in snapshot.members)
     dossier_records = await pipeline_dal.load_dossiers(
-        pool,
+        database,
         account_id=lease.account_id,
         report_id=lease.report_id,
         dossier_ids=dossier_ids,
     )
     receipts = await pipeline_dal.load_file_agent_receipts(
-        pool,
+        database,
         account_id=lease.account_id,
         report_id=lease.report_id,
         dossier_ids=dossier_ids,
     )
     mapping_trace_records = await pipeline_dal.load_mapping_trace_records(
-        pool,
+        database,
         account_id=lease.account_id,
         report_id=lease.report_id,
         snapshot_id=snapshot.snapshot_id,
@@ -1457,7 +1447,7 @@ async def _build_artifacts(
             ),
         ),
         layout_images=await _load_layout_image_review_inputs(
-            pool,
+            database,
             account_id=lease.account_id,
             report_id=lease.report_id,
             state=state,
@@ -1605,7 +1595,7 @@ class _GenerationInputs:
 
 
 async def resolve_section_mapped_evidence(
-    pool: asyncpg.Pool,
+    database: SQLiteDatabase,
     *,
     account_id: UUID,
     report_id: UUID,
@@ -1623,20 +1613,20 @@ async def resolve_section_mapped_evidence(
     """
 
     snapshot = await pipeline_dal.latest_material_set_snapshot(
-        pool,
+        database,
         account_id=account_id,
         report_id=report_id,
     )
     if snapshot is None:
         return None
     mapping_results = await pipeline_dal.current_mapping_results(
-        pool,
+        database,
         account_id=account_id,
         report_id=report_id,
         snapshot_id=snapshot.snapshot.snapshot_id,
     )
     dossier_records = await pipeline_dal.load_dossiers(
-        pool,
+        database,
         account_id=account_id,
         report_id=report_id,
         dossier_ids=tuple(member.dossier_id for member in snapshot.snapshot.members),
@@ -1652,38 +1642,38 @@ async def resolve_section_mapped_evidence(
 
 
 async def _resolve_generation_inputs(
-    pool: asyncpg.Pool,
+    database: SQLiteDatabase,
     *,
     lease: generation_dal.ReportGenerationLease,
 ) -> _GenerationInputs:
     """把领取到的 lease 解析为可直接生成的输入；任一前提不成立即当场失败。"""
 
     execution_scope = await _current_generation_scope(
-        pool,
+        database,
         account_id=lease.account_id,
         report_id=lease.report_id,
     )
     report_snapshot = await reports_dal.get_lightweight_v4_snapshot(
-        pool,
+        database,
         lease.account_id,
         lease.report_id,
     )
     if report_snapshot.state_seq != lease.base_report_state_seq:
         raise generation_dal.ReportGenerationConflictError("报告输入在生成期间发生变化")
     material_snapshot = await pipeline_dal.get_material_set_snapshot(
-        pool,
+        database,
         account_id=lease.account_id,
         report_id=lease.report_id,
         snapshot_id=lease.material_set_snapshot_id,
     )
     mapping_results = await pipeline_dal.current_mapping_results(
-        pool,
+        database,
         account_id=lease.account_id,
         report_id=lease.report_id,
         snapshot_id=lease.material_set_snapshot_id,
     )
     dossier_records = await pipeline_dal.load_dossiers(
-        pool,
+        database,
         account_id=lease.account_id,
         report_id=lease.report_id,
         dossier_ids=tuple(
@@ -1720,7 +1710,7 @@ async def _resolve_generation_inputs(
 
 
 async def process_one_report_generation(
-    pool: asyncpg.Pool,
+    database: SQLiteDatabase,
     *,
     worker_id: str,
     model_id: str | None = None,
@@ -1738,7 +1728,7 @@ async def process_one_report_generation(
     resolved_artifact_root = artifact_root or report_artifact_root()
 
     lease = await generation_dal.claim_generation(
-        pool,
+        database,
         worker_id=worker_id,
         report_id=report_id,
     )
@@ -1753,7 +1743,7 @@ async def process_one_report_generation(
     stage_scope = ExitStack()
     try:
         with stage_scope:
-            inputs = await _resolve_generation_inputs(pool, lease=lease)
+            inputs = await _resolve_generation_inputs(database, lease=lease)
             execution_scope = inputs.execution_scope
             report_stage = stage_scope.enter_context(
                 open_stage(
@@ -1765,7 +1755,7 @@ async def process_one_report_generation(
                 )
             )
             return await _run_report_generation(
-                pool,
+                database,
                 lease=lease,
                 inputs=inputs,
                 model_id=resolved_model_id,
@@ -1779,7 +1769,7 @@ async def process_one_report_generation(
         # 会让跨环境失败无从定位。
         logger.exception("报告生成失败（run %s）：%s", lease.run_id, type(error).__name__)
         await generation_dal.fail_generation(
-            pool,
+            database,
             lease=lease,
             failure_code=type(error).__name__,
             user_message=(
@@ -1837,7 +1827,7 @@ def _apply_company_business_summary(report: Report, summary: str) -> None:
 
 
 async def _run_report_generation(
-    pool: asyncpg.Pool,
+    database: SQLiteDatabase,
     *,
     lease: generation_dal.ReportGenerationLease,
     inputs: _GenerationInputs,
@@ -1869,7 +1859,7 @@ async def _run_report_generation(
 
     async def started(block_id: str) -> None:
         await generation_dal.append_block_event(
-            pool,
+            database,
             lease=lease,
             block_id=block_id,
             completed=False,
@@ -1878,7 +1868,7 @@ async def _run_report_generation(
 
     async def completed(block_id: str, result: dict) -> None:
         await generation_dal.append_block_event(
-            pool,
+            database,
             lease=lease,
             block_id=block_id,
             completed=True,
@@ -1908,7 +1898,7 @@ async def _run_report_generation(
         )
     # 素材图片集只读一次，供生成后按承载位放置。
     layout_records = await layout_asset_dal.current_layout_asset_records(
-        pool,
+        database,
         lease.report_id,
     )
     with open_stage(
@@ -2034,11 +2024,11 @@ async def _run_report_generation(
         revision = build_report_revision(next_state, package=execution_scope.knowledge_package)
     content_fingerprint = _fingerprint(next_state)
     planned_revision = await generation_dal.plan_next_revision(
-        pool,
+        database,
         lease=lease,
     )
     completion_scope = await _current_generation_scope(
-        pool,
+        database,
         account_id=lease.account_id,
         report_id=lease.report_id,
     )
@@ -2116,7 +2106,7 @@ async def _run_report_generation(
                     parent=render_stage,
                 ):
                     resolved_layout_images = await resolve_layout_images(
-                        pool,
+                        database,
                         account_id=lease.account_id,
                         report_id=lease.report_id,
                         state=next_state,
@@ -2127,12 +2117,12 @@ async def _run_report_generation(
             else:
                 resolved_layout_images = {}
             image_agent_receipts = await pipeline_dal.load_image_agent_receipts(
-                pool,
+                database,
                 account_id=lease.account_id,
                 report_id=lease.report_id,
             )
             artifacts = await _build_artifacts(
-                pool,
+                database,
                 lease=lease,
                 planned_revision=planned_revision,
                 report_title=report_snapshot.title,
@@ -2176,7 +2166,7 @@ async def _run_report_generation(
         **{"sustainability_desk.artifact_count": len(artifacts)},
     ):
         await generation_dal.complete_generation(
-            pool,
+            database,
             lease=lease,
             planned_revision=planned_revision,
             state=next_state,
@@ -2186,3 +2176,4 @@ async def _run_report_generation(
             package=execution_scope.knowledge_package,
             export_blocking_issues=export_blocking_messages,
         )
+    return True

@@ -9,13 +9,13 @@ from datetime import datetime
 from pathlib import Path
 from uuid import UUID
 
-import asyncpg
+from sustainability_desk.persistence.sqlite_db import SQLiteDatabase
 
+from sustainability_desk.persistence.sqlite_accounts import read_account_context
 from sustainability_desk.accounts.service import (
     AccountEntitlementError,
     AccountNotFoundError,
     effective_report_scope,
-    get_account_context_for_account,
 )
 from sustainability_desk.contract.block_provenance import (
     GUARDRAIL_ISSUE_CODES,
@@ -259,7 +259,7 @@ def build_block_provenance_projection(
 
 
 async def load_report_block_provenance(
-    pool: asyncpg.Pool,
+    database: SQLiteDatabase,
     *,
     account_id: UUID,
     report_id: UUID,
@@ -271,8 +271,8 @@ async def load_report_block_provenance(
     if run.status != "succeeded" or run.result_revision_id is None:
         raise BlockProvenanceServiceError("只能为成功完成的生成运行装配溯源")
     try:
-        context = await get_account_context_for_account(pool, account_id)
-        summary = await reports_dal.get_report_summary(pool, account_id, report_id)
+        context = await read_account_context(database, account_id)
+        summary = await reports_dal.get_report_summary(database, account_id, report_id)
     except (AccountNotFoundError, AccountEntitlementError) as error:
         raise BlockProvenanceServiceError("Account 权益状态异常") from error
     scope = effective_report_scope(
@@ -281,26 +281,26 @@ async def load_report_block_provenance(
         report_profile_id=summary.report_profile_id,
     )
     revision = await generation_dal.revision_state(
-        pool, account_id=account_id, report_id=report_id, revision_id=run.result_revision_id
+        database, account_id=account_id, report_id=report_id, revision_id=run.result_revision_id
     )
     package = scope.knowledge_package
     report = scope.prepare_deliverable_report(
         build_report_revision(revision.state, package=package)
     )
     snapshot = await pipeline_dal.get_material_set_snapshot(
-        pool,
+        database,
         account_id=account_id,
         report_id=report_id,
         snapshot_id=run.material_set_snapshot_id,
     )
     dossier_records = await pipeline_dal.load_dossiers(
-        pool,
+        database,
         account_id=account_id,
         report_id=report_id,
         dossier_ids=tuple(member.dossier_id for member in snapshot.snapshot.members),
     )
     mapping_results = await pipeline_dal.current_mapping_results(
-        pool,
+        database,
         account_id=account_id,
         report_id=report_id,
         snapshot_id=run.material_set_snapshot_id,

@@ -8,7 +8,7 @@ from uuid import UUID, uuid4
 
 from fastapi.testclient import TestClient
 
-from sustainability_desk.api.app import app
+from sqlite_test_support import app
 from sustainability_desk.api.material_router import authorized_material_service
 
 

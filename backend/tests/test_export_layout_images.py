@@ -51,7 +51,7 @@ def test_export_passes_state_owned_records_not_request_body() -> None:
     """记录取自 layout_asset_dal，作用域是报告本身。"""
 
     source = inspect.getsource(api_app.export_report)
-    assert "layout_asset_dal.current_layout_asset_records(pool, report_id)" in source
+    assert "layout_asset_dal.current_layout_asset_records(database, report_id)" in source
 
 
 async def test_resolver_is_inert_without_placements() -> None:

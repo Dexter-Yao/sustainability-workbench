@@ -330,9 +330,9 @@ async def test_generate_all_logs_warning_on_failure(monkeypatch, caplog):
 
 def test_api_generate_all_route_is_removed():
     """公开 /api/generate-all 已删除；离线 eval 继续直接调用 generate_all。"""
-    import sustainability_desk.api.app as APP
+    from sqlite_test_support import app
 
-    paths = {route.path for route in APP.app.routes if hasattr(route, "path")}
+    paths = set(app.openapi()["paths"])
     assert "/api/generate-all" not in paths
 
 

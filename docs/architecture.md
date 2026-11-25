@@ -42,6 +42,10 @@ gate stops goes back for revision.
 Of the four inputs only company basics is required. The rest may be left empty, and the system
 adjusts what it writes rather than inventing filler.
 
+## Standalone runtime
+
+One loopback launcher serves the frontend and API and runs the background worker. SQLite persists report facts, task leases and revisions. Private originals, verified Word files and observation traces use the local data directory. The launcher issues a one-time browser grant for the persisted account. See [setup](../SETUP.md) and the [account contract](./account-system.md).
+
 ## Two constraints
 
 ### Agents select material; they do not write prose

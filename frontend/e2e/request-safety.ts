@@ -13,45 +13,21 @@ const READ_ONLY_POST_PATHS = [
   /^\/api\/reports\/[^/]+\/telemetry\/(page-reached|page-error)$/,
 ];
 
-function configuredOrigins(values: Array<string | undefined>): Set<string> {
-  return new Set(
-    values
-      .filter((value): value is string => Boolean(value))
-      .map((value) => new URL(value).origin),
-  );
-}
+const workbenchOrigin = new URL(
+  process.env.SUSTAINABILITY_DESK_E2E_BASE_URL ?? "http://127.0.0.1:8010",
+).origin;
 
-const BUSINESS_ORIGINS = configuredOrigins([
-  process.env.SUSTAINABILITY_DESK_E2E_BASE_URL ?? "http://127.0.0.1:3000",
-  process.env.SUSTAINABILITY_DESK_E2E_API_ORIGIN,
-  process.env.NEXT_PUBLIC_API_BASE ?? "http://localhost:8010",
-]);
-const AUTH_ORIGINS = configuredOrigins([
-  process.env.SUSTAINABILITY_DESK_E2E_AUTH_ORIGIN,
-  "http://127.0.0.1:54321",
-]);
-
-export function isAuthenticationRequest(
-  method: string,
-  urlValue: string,
-): boolean {
+export function isAuthenticationRequest(method: string, urlValue: string): boolean {
   const url = new URL(urlValue);
-  return (
-    method === "POST"
-    && AUTH_ORIGINS.has(url.origin)
-    && url.pathname.endsWith("/auth/v1/token")
-  );
+  return method === "POST" && url.origin === workbenchOrigin && url.pathname === "/api/runtime/local-session";
 }
 
 export function isReadOnlyRequest(method: string, urlValue: string): boolean {
   const url = new URL(urlValue);
+  if (url.origin !== workbenchOrigin) return false;
   if (SAFE_METHODS.has(method)) return true;
-  // Next dev 开发工具的内部端点（如 /__nextjs_original-stack-frames）只存在于 dev server，
-  // 与业务无关；不放行会把 dev overlay 噪音误记为业务写入。
-  if (url.pathname.startsWith("/__nextjs")) return true;
   return (
     method === "POST"
-    && BUSINESS_ORIGINS.has(url.origin)
     && READ_ONLY_POST_PATHS.some((pattern) => pattern.test(url.pathname))
   );
 }

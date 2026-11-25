@@ -1,6 +1,6 @@
 # ABOUTME: 重要性 API 所有权测试，保证目录、当前值和写入只保留 report-bound 单一语义。
 # ABOUTME: 旧的 query-param scope/resolve 入口必须消失，避免客户端继续拥有适用性副本。
-from sustainability_desk.api.app import app
+from sqlite_test_support import app
 
 
 def test_assessment_api_has_one_report_bound_owner() -> None:

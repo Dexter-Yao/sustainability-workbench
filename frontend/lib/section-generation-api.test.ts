@@ -1,3 +1,4 @@
+// @vitest-environment happy-dom
 // ABOUTME: 整节重写客户端测试——请求形态、幂等意图复用与失败不静默。
 // ABOUTME: 不触真实后端；只校验请求体、URL 与响应必经同源合同解析。
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -5,9 +6,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { regenerateSection, sectionRewriteIntent } from "./section-generation-api";
 import type { Report } from "./schema";
 
-// 与 report-generation-api.test.ts 同法：绕开运行时认证配置拉取，
-// 否则 fetch 桩会被 accessToken() 的 client-config 请求先消费掉。
-vi.mock("./supabase", () => ({ accessToken: async () => "test-token" }));
 
 const reportId = "11111111-1111-4111-8111-111111111111";
 const report = {

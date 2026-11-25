@@ -1,6 +1,7 @@
 // ABOUTME: 登录态整页直开报告路由的门禁竞态回归——localStorage 已有报告指针时不得被弹回 /reports。
 // ABOUTME: 只读链路：读取账户与报告列表、写入本地指针、直开 /intake/info；请求守卫阻断全部业务写入。
-import { expect, test, type Response } from "@playwright/test";
+import type { Response } from "@playwright/test";
+import { expect, test } from "./authenticated-fixture";
 
 import { guardBusinessWrites } from "./request-safety";
 
@@ -42,20 +43,9 @@ test("登录态整页直开 /intake/info 不被弹回报告列表（账户加载
   expect(blocked).toEqual([]);
 });
 
-test("已持有会话访问 /login 仍显示登录表单（多账号切换入口回归）", async ({ page }) => {
-  // 「已有会话即静默跳转」会把已登录用户直接弹进工作台，多账号用户因此
-  // 失去输入另一套凭据的入口。该约束只靠一行注释与 design.md 一句话守着，
-  // 本用例即那道执行性防护。
+test("an authorized tab resumes from the launch screen", async ({ page }) => {
   const blocked = await guardBusinessWrites(page);
-
   await page.goto("/login");
-
-  // 关键断言：停在 /login，不被弹走。
-  await expect(page).toHaveURL(/\/login(?:\?|$)/);
-  await expect(page.locator('[data-screen-id="login"]')).toBeVisible();
-  // 表单本身必须可用，否则「停在页面上」也换不了账号。
-  await expect(page.getByRole("button", { name: "登录" })).toBeVisible();
-  await expect(page.getByLabel("邮箱")).toBeVisible();
-
+  await expect(page).not.toHaveURL(/\/login/);
   expect(blocked).toEqual([]);
 });

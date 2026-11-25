@@ -9,19 +9,17 @@ from functools import partial
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
-import asyncpg
+from sustainability_desk.persistence.sqlite_db import SQLiteDatabase
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field
 
+from sustainability_desk.persistence.sqlite_accounts import read_account_context
 from sustainability_desk.accounts.service import (
     AccountEntitlementError,
     AccountNotFoundError,
     CapabilityDeniedError,
     effective_report_profile,
-    get_account_context,
     report_capabilities,
-    active_report_slot_limit,
-    require_report_creation,
 )
 from sustainability_desk.api.auth import CurrentUser
 from sustainability_desk.contract.api_error import api_error
@@ -60,14 +58,14 @@ from sustainability_desk.contract.topic_registry import applicability_facts_from
 from sustainability_desk.material.intake.storage import MaterialStorageClient, MaterialStorageError
 from sustainability_desk.persistence import reports as reports_dal
 from sustainability_desk.persistence import section_generations
-from sustainability_desk.persistence.db import get_pool
+from sustainability_desk.persistence.db import get_database
 from sustainability_desk.persistence.settings import persistence_settings
 
 logger = logging.getLogger("sustainability_desk.reports_router")
 
 router = APIRouter(prefix="/api/reports", tags=["reports"])
 
-Pool = Annotated[asyncpg.Pool, Depends(get_pool)]
+Database = Annotated[SQLiteDatabase, Depends(get_database)]
 
 class CreateReportRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -146,9 +144,9 @@ def generation_model_options() -> GenerationModelOptionsResponse:
 
 
 @router.get("")
-async def list_reports(user: CurrentUser, pool: Pool) -> ReportListResponse:
-    context = await _account_context(pool, user)
-    items = await reports_dal.list_reports(pool, context.account_id)
+async def list_reports(user: CurrentUser, database: Database) -> ReportListResponse:
+    context = await _account_context(database, user)
+    items = await reports_dal.list_reports(database, context.account_id)
     return ReportListResponse(
         reports=[ReportSummaryResponse.model_validate(item.__dict__) for item in items]
     )
@@ -156,10 +154,10 @@ async def list_reports(user: CurrentUser, pool: Pool) -> ReportListResponse:
 
 @router.post("", status_code=201)
 async def create_report(
-    req: CreateReportRequest, user: CurrentUser, pool: Pool
+    req: CreateReportRequest, user: CurrentUser, database: Database
 ) -> ReportSummaryResponse:
     try:
-        context = await require_report_creation(pool, user.subject, req.report_type)
+        context = await read_account_context(database, user.account_id)
         if req.report_type != DEFAULT_CUSTOMER_REPORT_TYPE:
             raise CapabilityDeniedError("当前仅开放轻量版报告")
         report_profile_id = req.report_profile_id or default_report_profile_id(req.report_type)
@@ -168,7 +166,7 @@ async def create_report(
             raise ValueError("报告配置与报告类型不匹配")
         knowledge_package = knowledge_package_for_profile(report_profile_id)
         summary = await reports_dal.create_report(
-            pool,
+            database,
             account_id=context.account_id,
             title=req.title,
             report_type=req.report_type,
@@ -177,11 +175,7 @@ async def create_report(
             # 默认 customer：漏声明时按真实客户处理是安全的一侧。
             data_classification=req.data_classification,
             contract_version=contract_version(knowledge_package),
-            initial_state=_initial_state(req.report_type, knowledge_package),
-            active_scope_limit=active_report_slot_limit(
-                context, created_under_profile_id=context.profile_id
-            ),
-            profile_id=context.profile_id,
+            initial_state=StoredReportStateV4.model_validate(_initial_state(req.report_type, knowledge_package)),
         )
     except reports_dal.ActiveReportLimitError as exc:
         # 名额上限对用户是可自助解决的状态：给稳定 code 供前端引导去删除报告，
@@ -208,11 +202,11 @@ async def create_report(
 
 
 @router.delete("/{report_id}", status_code=204)
-async def archive_report(report_id: UUID, user: CurrentUser, pool: Pool) -> None:
+async def archive_report(report_id: UUID, user: CurrentUser, database: Database) -> None:
     """删除报告：报告行留作审计，用户上传的文件在存储侧真删。"""
-    context = await _account_context(pool, user)
+    context = await _account_context(database, user)
     try:
-        purgeable = await reports_dal.archive_report(pool, context.account_id, report_id)
+        purgeable = await reports_dal.archive_report(database, context.account_id, report_id)
     except reports_dal.ReportNotFoundError as exc:
         raise api_error(
             status_code=404,
@@ -244,13 +238,13 @@ async def archive_report(report_id: UUID, user: CurrentUser, pool: Pool) -> None
 
 @router.get("/{report_id}/state")
 async def get_state(
-    report_id: UUID, user: CurrentUser, pool: Pool
+    report_id: UUID, user: CurrentUser, database: Database
 ) -> ReportStateResponse:
-    context = await _account_context(pool, user)
+    context = await _account_context(database, user)
     try:
-        summary = await reports_dal.get_report_summary(pool, context.account_id, report_id)
+        summary = await reports_dal.get_report_summary(database, context.account_id, report_id)
         _require_report_flow(summary)
-        state = await reports_dal.get_state(pool, context.account_id, report_id)
+        state = await reports_dal.get_state(database, context.account_id, report_id)
     except reports_dal.ReportNotFoundError:
         raise HTTPException(status_code=404, detail="报告不存在")
     return ReportStateResponse.model_validate({
@@ -270,13 +264,13 @@ async def get_state(
 async def get_rewrite_allowance(
     report_id: UUID,
     user: CurrentUser,
-    pool: Pool,
+    database: Database,
     section_key: str = Query(min_length=1, max_length=200),
 ) -> RewriteAllowanceResponse:
     """返回当前报告某章节的服务端权威重写额度。"""
     try:
-        context = await _account_context(pool, user)
-        summary = await reports_dal.get_report_summary(pool, context.account_id, report_id)
+        context = await _account_context(database, user)
+        summary = await reports_dal.get_report_summary(database, context.account_id, report_id)
     except reports_dal.ReportNotFoundError:
         raise HTTPException(status_code=404, detail="报告不存在")
     _require_report_flow(summary)
@@ -285,7 +279,7 @@ async def get_rewrite_allowance(
         created_under_profile_id=summary.created_under_profile_id,
     )
     allowance = await section_generations.rewrite_allowance(
-        pool,
+        database,
         report_id=report_id,
         section_key=section_key,
         quota=profile.section_regeneration_limit,
@@ -300,17 +294,17 @@ async def get_rewrite_allowance(
 
 @router.put("/{report_id}/state")
 async def put_state(
-    report_id: UUID, req: PutStateRequest, user: CurrentUser, pool: Pool
+    report_id: UUID, req: PutStateRequest, user: CurrentUser, database: Database
 ) -> PutReportStateResponse:
     _require_valid_reader_feedback_email(req.state)
     state = req.state.model_dump(by_alias=True, mode="json")
-    context = await _account_context(pool, user)
+    context = await _account_context(database, user)
     try:
-        summary = await reports_dal.get_report_summary(pool, context.account_id, report_id)
+        summary = await reports_dal.get_report_summary(database, context.account_id, report_id)
         _require_report_flow(summary)
         # 评分完整性只在生成一步与结构化输入提交边界阻断。范围外评分已在入口收窄。
         new_seq = await reports_dal.put_state(
-            pool,
+            database,
             context.account_id,
             report_id,
             state,
@@ -415,9 +409,9 @@ def _require_report_flow(summary: reports_dal.ReportSummary) -> None:
         raise HTTPException(status_code=409, detail="报告 Profile 不可识别")
 
 
-async def _account_context(pool: asyncpg.Pool, user):
+async def _account_context(database: SQLiteDatabase, user):
     try:
-        context = await get_account_context(pool, user.subject)
+        context = await read_account_context(database, user.account_id)
     except (AccountNotFoundError, AccountEntitlementError):
         raise HTTPException(status_code=403, detail="Account 权益状态异常")
     if not context.capabilities()["can_edit_existing"]:

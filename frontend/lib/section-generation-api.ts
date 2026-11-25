@@ -2,12 +2,11 @@
 // ABOUTME: 额度、批次模式与阻断判定都由服务端裁决；浏览器按 id 请求，不自行解释能力。
 "use client";
 
-import { API_BASE } from "./api";
+import { localApiFetch } from "./local-session";
 import { parseErrorResponse } from "./api-error";
 import { parseSectionGeneration } from "./contract-parser";
 import type { Report } from "./schema";
 import type { SectionGenerationResponse } from "./section-generation.generated";
-import { accessToken } from "./supabase";
 
 export type SectionGeneration = SectionGenerationResponse;
 
@@ -36,16 +35,8 @@ export function sectionRewriteIntent(
   return { reportId, sectionKey, baseStateSeq, idempotencyKey: createIdempotencyKey() };
 }
 
-async function bearerHeaders(): Promise<Record<string, string>> {
-  const token = await accessToken();
-  return {
-    "Content-Type": "application/json",
-    ...(token ? { Authorization: `Bearer ${token}` } : {}),
-  };
-}
-
 function sectionUrl(reportId: string, sectionKey: string, suffix: string): string {
-  return `${API_BASE}/api/reports/${encodeURIComponent(reportId)}/sections/${encodeURIComponent(sectionKey)}${suffix}`;
+  return `/api/reports/${encodeURIComponent(reportId)}/sections/${encodeURIComponent(sectionKey)}${suffix}`;
 }
 
 /**
@@ -61,9 +52,9 @@ export async function regenerateSection(
   baseStateSeq: number,
   idempotencyKey: string,
 ): Promise<SectionGeneration> {
-  const response = await fetch(sectionUrl(reportId, sectionKey, "/generations"), {
+  const response = await localApiFetch(sectionUrl(reportId, sectionKey, "/generations"), {
     method: "POST",
-    headers: await bearerHeaders(),
+    headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       report,
       base_state_seq: baseStateSeq,

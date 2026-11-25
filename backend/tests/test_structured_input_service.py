@@ -18,9 +18,9 @@ from sustainability_desk.contract.models import (
 )
 from sustainability_desk.contract.contract_version import contract_version
 from sustainability_desk.assets.scoring import ScoredTopic
-from sustainability_desk.api.app import app
+from sqlite_test_support import app
 from sustainability_desk.api.auth import AuthenticatedUser, current_user
-from sustainability_desk.persistence.db import get_pool
+from sustainability_desk.persistence.db import get_database
 from sustainability_desk.contract.report_api import (
     AssessmentScoreWrite,
     PutAssessmentInputRequest,
@@ -443,107 +443,33 @@ def test_scoped_freshness_distinguishes_unverified_stale_and_current() -> None:
     assert assessment_stage.inputStatus == "stale"
 
 
-class _LockConnection:
-    def __init__(self, row: dict) -> None:
-        self.row = row
-        self.query = ""
+async def test_compare_and_save_structured_input_is_atomic(database, workbench) -> None:
+    from sqlite_test_support import create_report, read_rows
 
-    async def fetchrow(self, query: str, *_args):
-        self.query = query
-        return self.row
+    owner = workbench[1].account_id
+    report = await create_report(database, owner)
 
-
-async def test_lock_uses_for_update_of_state_and_checks_expected_seq() -> None:
-    snapshot = _snapshot()
-    row = {
-        "report_id": snapshot.report_id,
-        "state": snapshot.state.model_dump(mode="json"),
-        "state_seq": snapshot.state_seq,
-        "title": snapshot.title,
-        "report_type": "lightweight",
-        "report_profile_id": snapshot.report_profile_id,
-        "contract_version": snapshot.contract_version,
-    }
-    connection = _LockConnection(row)
-
-    locked = await reports_dal.lock_lightweight_v4_state(
-        connection,  # type: ignore[arg-type]
-        UUID("00000000-0000-0000-0000-000000000002"),
-        REPORT_ID,
-        3,
-    )
-
-    assert locked.state_seq == 3
-    assert "for update of s" in " ".join(connection.query.lower().split())
-    with pytest.raises(reports_dal.StateConflictError):
-        await reports_dal.lock_lightweight_v4_state(
-            connection,  # type: ignore[arg-type]
-            UUID("00000000-0000-0000-0000-000000000002"),
-            REPORT_ID,
-            2,
+    def update(connection):
+        snapshot = reports_dal.lock_lightweight_v4_state(connection, owner, report.id, 1)
+        return reports_dal.save_locked_lightweight_v4_state(
+            connection, locked=snapshot, state=snapshot.state,
+            event_type="assessment_input_replaced", event_payload={"contextFingerprint": "a" * 64},
         )
 
-
-class _SaveConnection:
-    def __init__(self) -> None:
-        self.fetchval_query = ""
-        self.executed: list[tuple[str, tuple]] = []
-
-    async def fetchval(self, query: str, *_args):
-        self.fetchval_query = query
-        return 4
-
-    async def execute(self, query: str, *args):
-        self.executed.append((query, args))
-        return "UPDATE 1"
-
-
-async def test_save_keeps_cas_in_same_connection(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    snapshot = _snapshot()
-    connection = _SaveConnection()
-
-    new_seq = await reports_dal.save_locked_lightweight_v4_state(
-        connection,  # type: ignore[arg-type]
-        account_id=UUID("00000000-0000-0000-0000-000000000002"),
-        locked=snapshot,
-        state=snapshot.state,
-        event_type="assessment_input_replaced",
-        event_payload={"contextFingerprint": "a" * 64},
+    assert await database.write(update) == 2
+    with pytest.raises(reports_dal.StateConflictError):
+        await database.write(update)
+    events = await read_rows(
+        database,
+        'SELECT payload AS "payload [JSON_TEXT]" FROM report_events WHERE event_type = ?',
+        "assessment_input_replaced",
     )
-
-    assert new_seq == 4
-    normalized = " ".join(connection.fetchval_query.lower().split())
-    assert "where report_id = $2 and state_seq = $3" in normalized
-    assert any(
-        "insert into report_events" in " ".join(query.lower().split())
-        for query, _ in connection.executed
-    )
+    assert [event["payload"] for event in events] == [{"contextFingerprint": "a" * 64, "stateSeq": 2}]
 
 
-class _AsyncContext:
-    def __init__(self, value) -> None:
-        self.value = value
-
-    async def __aenter__(self):
-        return self.value
-
-    async def __aexit__(self, *_args) -> None:
-        return None
-
-
-class _PutConnection:
-    def transaction(self):
-        return _AsyncContext(self)
-
-
-class _PutPool:
-    def __init__(self) -> None:
-        self.connection = _PutConnection()
-
-    def acquire(self):
-        return _AsyncContext(self.connection)
+class _WritingStore:
+    async def write(self, operation):
+        return operation(object())
 
 
 async def test_generic_put_preserves_locked_freshness_owner(
@@ -588,19 +514,21 @@ async def test_generic_put_preserves_locked_freshness_owner(
     )
     captured = {}
 
-    async def fake_lock(*_args, **_kwargs):
+    def fake_lock(*_args, **_kwargs):
         return locked
 
-    async def fake_save(*_args, state, **_kwargs):
+    def fake_save(_connection, _report_id, _base_seq, state):
         captured["state"] = state
         return 4
 
-    monkeypatch.setattr(reports_dal, "lock_lightweight_v4_state", fake_lock)
+    monkeypatch.setattr(reports_dal, "read_lightweight_v4_state", fake_lock)
     monkeypatch.setattr(
         reports_dal,
-        "save_locked_lightweight_v4_state",
+        "compare_and_set_report_state",
         fake_save,
     )
+    monkeypatch.setattr(reports_dal, "_require_report_edit", lambda *_args: None)
+    monkeypatch.setattr(reports_dal, "append_report_event", lambda *_args, **_kwargs: None)
     malicious = snapshot.state.model_copy(
         update={
             "structuredInputFreshness": (
@@ -614,7 +542,7 @@ async def test_generic_put_preserves_locked_freshness_owner(
     )
 
     new_seq = await reports_dal.put_state(
-        _PutPool(),  # type: ignore[arg-type]
+        _WritingStore(),  # type: ignore[arg-type]
         UUID("00000000-0000-0000-0000-000000000002"),
         REPORT_ID,
         malicious.model_dump(mode="json"),
@@ -689,7 +617,7 @@ def test_audit_payload_records_fingerprints_without_raw_values() -> None:
 async def test_conflict_response_contains_current_authoritative_snapshot() -> None:
     snapshot = _snapshot()
     service = StructuredInputService(knowledge_package=SSE_PACKAGE, 
-        pool=None,  # type: ignore[arg-type]
+        database=None,  # type: ignore[arg-type]
         account_id=UUID("00000000-0000-0000-0000-000000000002"),
         report_id=REPORT_ID,
     )
@@ -734,19 +662,19 @@ async def test_workbook_parse_happens_before_lock_and_audit_is_metadata_only(
             context_fingerprint=fingerprint,
         )
 
-    async def fake_lock(*_args, **_kwargs):
+    def fake_lock(*_args, **_kwargs):
         order.append("lock")
         return snapshot
 
-    async def fake_save(*_args, event_payload, **_kwargs):
+    def fake_save(*_args, event_payload, **_kwargs):
         order.append("save")
         captured_payload.update(event_payload)
         return 4
 
-    class _RecordingPool(_PutPool):
-        def acquire(self):
-            order.append("acquire")
-            return super().acquire()
+    class _RecordingStore(_WritingStore):
+        async def write(self, operation):
+            order.append("write")
+            return await super().write(operation)
 
     monkeypatch.setattr(
         reports_dal,
@@ -764,7 +692,7 @@ async def test_workbook_parse_happens_before_lock_and_audit_is_metadata_only(
         fake_save,
     )
     service = StructuredInputService(knowledge_package=SSE_PACKAGE, 
-        pool=_RecordingPool(),  # type: ignore[arg-type]
+        database=_RecordingStore(),  # type: ignore[arg-type]
         account_id=UUID("00000000-0000-0000-0000-000000000002"),
         report_id=REPORT_ID,
     )
@@ -775,7 +703,7 @@ async def test_workbook_parse_happens_before_lock_and_audit_is_metadata_only(
         threshold=MaterialityThreshold(financial=4, impact=4),
     )
 
-    assert order == ["snapshot", "parse", "acquire", "lock", "save"]
+    assert order == ["snapshot", "parse", "write", "lock", "save"]
     assert captured_payload["workbookSizeBytes"] == len(b"workbook")
     assert captured_payload["acceptedCount"] == len(
         applicable_scoring_topics(report, package=SSE_PACKAGE)
@@ -806,7 +734,7 @@ async def test_conflict_is_top_level_wire_json_and_openapi_declared(
         )
 
     monkeypatch.setattr(
-        "sustainability_desk.api.structured_input_router.get_account_context",
+        "sustainability_desk.api.structured_input_router.read_account_context",
         fake_account_context,
     )
     monkeypatch.setattr(StructuredInputService, "put_assessment", conflict)
@@ -818,11 +746,8 @@ async def test_conflict_is_top_level_wire_json_and_openapi_declared(
         "sustainability_desk.api.structured_input_router.effective_report_scope",
         lambda *_args, **_kwargs: None,
     )
-    app.dependency_overrides[get_pool] = lambda: object()
-    app.dependency_overrides[current_user] = lambda: AuthenticatedUser(
-        subject=UUID("00000000-0000-0000-0000-000000000003"),
-        email=None,
-    )
+    app.dependency_overrides[get_database] = lambda: object()
+    app.dependency_overrides[current_user] = lambda: AuthenticatedUser(account_id=UUID("00000000-0000-0000-0000-000000000003"))
     try:
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(
@@ -871,7 +796,7 @@ async def test_contract_upgrade_is_top_level_for_get_and_put_and_openapi_is_type
         )
 
     monkeypatch.setattr(
-        "sustainability_desk.api.structured_input_router.get_account_context",
+        "sustainability_desk.api.structured_input_router.read_account_context",
         fake_account_context,
     )
     monkeypatch.setattr(
@@ -892,11 +817,8 @@ async def test_contract_upgrade_is_top_level_for_get_and_put_and_openapi_is_type
         "sustainability_desk.api.structured_input_router.effective_report_scope",
         lambda *_args, **_kwargs: None,
     )
-    app.dependency_overrides[get_pool] = lambda: object()
-    app.dependency_overrides[current_user] = lambda: AuthenticatedUser(
-        subject=UUID("00000000-0000-0000-0000-000000000003"),
-        email=None,
-    )
+    app.dependency_overrides[get_database] = lambda: object()
+    app.dependency_overrides[current_user] = lambda: AuthenticatedUser(account_id=UUID("00000000-0000-0000-0000-000000000003"))
     try:
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(

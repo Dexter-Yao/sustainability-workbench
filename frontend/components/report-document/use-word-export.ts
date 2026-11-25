@@ -6,7 +6,7 @@
 
 import { useCallback, useState } from "react";
 
-import { API_BASE, diagnose, exportReport, type Issue } from "@/lib/api";
+import { diagnose, exportReport, type Issue } from "@/lib/api";
 import { interpolate } from "@/lib/i18n/dictionary";
 import { useT } from "@/lib/i18n/locale-context";
 import type { Report } from "@/lib/schema";
@@ -33,7 +33,7 @@ export function useWordExport({ report, reportId }: { report: Report; reportId: 
       setCheckIssues(diagnostics.issues);
     } catch (error) {
       // 上游异常消息不进用户文案：它随实现变化且可能携带路径与标识符（CLAUDE.md 用户可见文本边界）。
-      console.error("Pre-export diagnosis failed", { apiBase: API_BASE, error });
+      console.error("Pre-export diagnosis failed", { apiBase: error });
       setAlert(interpolate(t.wordExport.checksFailed, { reason: t.wordExport.retryLater }));
     }
   }, [report, reportId, t]);
@@ -49,7 +49,7 @@ export function useWordExport({ report, reportId }: { report: Report; reportId: 
       if (blocked) {
         setCheckIssues(blocked);
       } else {
-        console.error("Word export failed", { apiBase: API_BASE, error });
+        console.error("Word export failed", { apiBase: error });
         setAlert(interpolate(t.wordExport.exportFailed, { reason: t.wordExport.retryLater }));
       }
     } finally {

@@ -11,10 +11,20 @@ import json
 from typing import Any, Literal
 from uuid import UUID
 
-import asyncpg
+import sqlite3
+
+from sustainability_desk.accounts.service import CapabilityDeniedError
+from sustainability_desk.persistence import reports as reports_dal
+from sustainability_desk.persistence.sqlite_db import (
+    SQLiteDatabase,
+    fetch_value,
+    fetch_one,
+    execute,
+)
 
 
 from sustainability_desk.contract.compiled_definition import load_compiled_report_definition
+from sustainability_desk.contract.stored_report_state import StoredReportStateV4
 from sustainability_desk.contract.knowledge_packages import KnowledgePackage
 from sustainability_desk.contract.section_titles import paragraph_fingerprint
 from sustainability_desk.contract.models import Report
@@ -135,7 +145,7 @@ class RewriteAllowance:
         return max(0, self.quota - self.used - self.reserved)
 
 
-def _batch(row: asyncpg.Record, *, replayed: bool = False) -> GenerationBatch:
+def _batch(row: sqlite3.Row, *, replayed: bool = False) -> GenerationBatch:
     return GenerationBatch(
         id=row["id"],
         account_id=row["account_id"],
@@ -195,7 +205,7 @@ def section_generation_input_fingerprint(
 
 
 async def reserve_batch(
-    pool: asyncpg.Pool,
+    database: SQLiteDatabase,
     *,
     account_id: UUID,
     report_id: UUID,
@@ -207,14 +217,11 @@ async def reserve_batch(
     input_fingerprint: str,
 ) -> GenerationBatch:
     """事务内预留整节批次；过期租约先失败化，成功重写和活动预留共同占用额度。"""
-    async with pool.acquire() as conn, conn.transaction():
-        await conn.fetchval(
-            "select id from reports where id = $1 and account_id = $2 and status = 'active' for update",
-            report_id,
-            account_id,
-        )
-        known = await conn.fetchrow(
-            "select * from section_regeneration_batches where account_id = $1 and idempotency_key = $2",
+
+    def operation(connection: sqlite3.Connection) -> GenerationBatch:
+        reports_dal.read_report_summary(connection, account_id, report_id)
+        known = fetch_one(connection,
+            "select * from section_regeneration_batches where account_id = ?1 and idempotency_key = ?2",
             account_id,
             idempotency_key,
         )
@@ -233,26 +240,26 @@ async def reserve_batch(
                 raise GenerationAlreadyRunningError(section_key)
             raise GenerationIdempotencyConflictError(str(idempotency_key))
 
-        current_seq = await conn.fetchval(
-            "select state_seq from report_states where report_id = $1", report_id
+        current_seq = fetch_value(connection,
+            "select state_seq from report_states where report_id = ?1", report_id
         )
         if current_seq != base_state_seq:
             raise GenerationStateConflictError(section_key)
 
-        await conn.execute(
+        execute(connection,
             """
             update section_regeneration_batches
-            set status = 'failed', failure_reason = 'lease_expired', finished_at = now()
-            where report_id = $1 and section_key = $2 and status = 'started'
-              and lease_expires_at <= now()
+            set status = 'failed', failure_reason = 'lease_expired', finished_at = utc_now()
+            where report_id = ?1 and section_key = ?2 and status = 'started'
+              and lease_expires_at <= utc_now()
             """,
             report_id,
             section_key,
         )
-        active = await conn.fetchval(
+        active = fetch_value(connection,
             """
             select 1 from section_regeneration_batches
-            where report_id = $1 and section_key = $2 and status = 'started'
+            where report_id = ?1 and section_key = ?2 and status = 'started'
             """,
             report_id,
             section_key,
@@ -260,10 +267,10 @@ async def reserve_batch(
         if active is not None:
             raise GenerationAlreadyRunningError(section_key)
 
-        has_initial = await conn.fetchval(
+        has_initial = fetch_value(connection,
             """
             select 1 from section_regeneration_batches
-            where report_id = $1 and section_key = $2 and status = 'succeeded'
+            where report_id = ?1 and section_key = ?2 and status = 'succeeded'
             limit 1
             """,
             report_id,
@@ -271,10 +278,10 @@ async def reserve_batch(
         )
         mode = "regeneration" if has_initial is not None else "initial"
         if mode == "regeneration":
-            used = await conn.fetchval(
+            used = fetch_value(connection,
                 """
                 select count(*) from section_regeneration_batches
-                where report_id = $1 and section_key = $2
+                where report_id = ?1 and section_key = ?2
                   and mode = 'regeneration' and status = 'succeeded'
                 """,
                 report_id,
@@ -283,12 +290,12 @@ async def reserve_batch(
             if used >= regeneration_quota:
                 raise GenerationQuotaExceededError(section_key)
 
-        row = await conn.fetchrow(
+        row = fetch_one(connection,
             """
             insert into section_regeneration_batches
               (account_id, report_id, section_key, mode, expected_block_ids, status,
                idempotency_key, base_state_seq, lease_expires_at, input_fingerprint)
-            values ($1, $2, $3, $4, $5, 'started', $6, $7, now() + $8::interval, $9)
+            values (?1, ?2, ?3, ?4, ?5, 'started', ?6, ?7, ?8, ?9)
             returning *
             """,
             account_id,
@@ -298,23 +305,27 @@ async def reserve_batch(
             list(expected_block_ids),
             idempotency_key,
             base_state_seq,
-            BATCH_LEASE,
+            datetime.now(timezone.utc) + BATCH_LEASE,
             input_fingerprint,
         )
-    return _batch(row)
+        return _batch(row)
+
+    return await database.write(operation)
 
 
-async def fail_batch(pool: asyncpg.Pool, batch_id: UUID, reason: str) -> None:
-    """失败化活动批次并释放预留；已成功批次不可回退。"""
-    await pool.execute(
-        """
-        update section_regeneration_batches
-        set status = 'failed', failure_reason = left($2, 500), finished_at = now()
-        where id = $1 and status = 'started'
-        """,
-        batch_id,
-        reason,
+def _fail_batch(connection: sqlite3.Connection, batch_id: UUID, reason: str) -> None:
+    execute(
+        connection,
+        """UPDATE section_regeneration_batches
+           SET status = 'failed', failure_reason = ?, finished_at = utc_now()
+           WHERE id = ? AND status = 'started'""",
+        reason[:500], batch_id,
     )
+
+
+async def fail_batch(database: SQLiteDatabase, batch_id: UUID, reason: str) -> None:
+    """Release the reservation of an active request without changing successful batches."""
+    await database.write(lambda connection: _fail_batch(connection, batch_id, reason))
 
 
 def _is_allowed_omission(
@@ -463,7 +474,7 @@ def public_results_from_state(
 
 
 async def complete_batch(
-    pool: asyncpg.Pool,
+    database: SQLiteDatabase,
     *,
     batch: GenerationBatch,
     results: list[dict[str, Any]],
@@ -472,151 +483,108 @@ async def complete_batch(
     input_fingerprint: str | None = None,
 ) -> int:
     """同一事务内以 state_seq 写入页面补丁并把批次成功化；冲突时只留下 failed 批次。"""
-    conflict = False
-    batch_conflict = False
-    new_seq: int | None = None
-    async with pool.acquire() as conn, conn.transaction():
-        # 与 reserve_batch 保持相同加锁顺序，避免租约替换与完成事务互相等待。
-        await conn.fetchval(
-            "select id from reports where id = $1 and account_id = $2 for update",
-            batch.report_id,
-            batch.account_id,
+
+    def operation(connection: sqlite3.Connection) -> int | GenerationBatchError:
+        ledger = fetch_one(
+            connection, "SELECT * FROM section_regeneration_batches WHERE id = ?", batch.id,
         )
-        ledger = await conn.fetchrow(
-            "select status, lease_expires_at from section_regeneration_batches where id = $1 for update",
-            batch.id,
+        if ledger is None or ledger["status"] != "started" or _batch(ledger) != batch:
+            return GenerationBatchStatusConflictError(batch.section_key)
+        if ledger["lease_expires_at"] <= datetime.now(timezone.utc):
+            _fail_batch(connection, batch.id, "lease_expired")
+            return GenerationBatchStatusConflictError(batch.section_key)
+        try:
+            current = reports_dal.lock_lightweight_v4_state(
+                connection, batch.account_id, batch.report_id, batch.base_state_seq,
+            )
+        except (CapabilityDeniedError, reports_dal.ReportNotFoundError, reports_dal.StateConflictError):
+            _fail_batch(connection, batch.id, "state_conflict")
+            return GenerationStateConflictError(batch.section_key)
+
+        patched = apply_generation_results(
+            current.state.model_dump(mode="json", by_alias=True), batch.expected_block_ids, results,
+            package=package, company_business_summary=company_business_summary,
         )
-        if (
-            ledger is None
-            or ledger["status"] != "started"
-            or ledger["lease_expires_at"] <= datetime.now(timezone.utc)
-        ):
-            batch_conflict = True
-            await conn.execute(
-                """
-                update section_regeneration_batches
-                set status = 'failed', failure_reason = 'lease_expired', finished_at = now()
-                where id = $1 and status = 'started'
-                """,
-                batch.id,
-            )
-        else:
-            row = await conn.fetchrow(
-                "select state, state_seq from report_states where report_id = $1 for update",
-                batch.report_id,
-            )
-        if not batch_conflict and (
-            row is None or row["state_seq"] != batch.base_state_seq
-        ):
-            conflict = True
-            await conn.execute(
-                """
-                update section_regeneration_batches
-                set status = 'failed', failure_reason = 'state_conflict', finished_at = now()
-                where id = $1 and status = 'started'
-                """,
-                batch.id,
-            )
-        elif not batch_conflict:
-            patched = apply_generation_results(
-                dict(row["state"]),
-                batch.expected_block_ids,
-                results,
-                package=package,
-                company_business_summary=company_business_summary,
-            )
-            new_seq = await conn.fetchval(
-                """
-                update report_states
-                set state = $1, state_seq = state_seq + 1, updated_at = now()
-                where report_id = $2 and state_seq = $3
-                returning state_seq
-                """,
-                patched,
-                batch.report_id,
-                batch.base_state_seq,
-            )
-            if new_seq is None:
-                raise RuntimeError("已持有报告状态锁但 state_seq 更新失败")
-            await conn.execute(
-                """
-                update section_regeneration_batches
-                set status = 'succeeded', failure_reason = '', finished_at = now(),
-                    input_fingerprint = coalesce($3, input_fingerprint),
-                    result = jsonb_build_object(
-                      'stateSeq', $2::bigint,
-                      'inputFingerprint', coalesce($3, input_fingerprint)
-                    )
-                where id = $1 and status = 'started'
-                """,
-                batch.id,
-                new_seq,
-                input_fingerprint,
-            )
-            await conn.execute(
-                """
-                insert into report_events (report_id, actor, event_type, payload)
-                values ($1, 'llm', 'section_generation_succeeded', $2)
-                """,
-                batch.report_id,
-                {
-                    "batchId": str(batch.id),
-                    "sectionKey": batch.section_key,
-                    "mode": batch.mode,
-                    "blockCount": len(batch.expected_block_ids),
-                    "stateSeq": new_seq,
-                },
-            )
-    if conflict:
-        raise GenerationStateConflictError(batch.section_key)
-    if batch_conflict:
-        raise GenerationBatchStatusConflictError(batch.section_key)
-    assert new_seq is not None
-    return new_seq
+        seq = reports_dal.compare_and_set_report_state(
+            connection, batch.report_id, batch.base_state_seq, StoredReportStateV4.model_validate(patched),
+        )
+        if seq is None:
+            raise GenerationStateConflictError(batch.section_key)
+        fingerprint = input_fingerprint or ledger["input_fingerprint"]
+        execute(
+            connection,
+            """
+            UPDATE section_regeneration_batches
+            SET status = 'succeeded', failure_reason = '', finished_at = utc_now(),
+                input_fingerprint = ?, result = ? WHERE id = ?
+            """,
+            fingerprint, {"stateSeq": seq, "inputFingerprint": fingerprint}, batch.id,
+        )
+        reports_dal.append_report_event(
+            connection, batch.report_id, actor="llm", event_type="section_generation_succeeded",
+            payload={
+                "batchId": str(batch.id), "sectionKey": batch.section_key, "mode": batch.mode,
+                "blockCount": len(batch.expected_block_ids), "stateSeq": seq,
+            },
+        )
+        return seq
+
+    result = await database.write(operation)
+    if isinstance(result, GenerationBatchError):
+        raise result
+    return result
 
 
 async def rewrite_allowance(
-    pool: asyncpg.Pool,
+    database: SQLiteDatabase,
     *,
     report_id: UUID,
     section_key: str,
     quota: int,
 ) -> RewriteAllowance:
     """只从成功重写与未过期预留派生额度；initial 与 failed 永不计入。"""
-    row = await pool.fetchrow(
-        """
-        select
-          count(*) filter (where mode = 'regeneration' and status = 'succeeded') as used,
-          count(*) filter (
-            where mode = 'regeneration' and status = 'started' and lease_expires_at > now()
-          ) as reserved
-        from section_regeneration_batches
-        where report_id = $1 and section_key = $2
-        """,
-        report_id,
-        section_key,
-    )
-    return RewriteAllowance(quota=quota, used=row["used"], reserved=row["reserved"])
+
+    def operation(connection: sqlite3.Connection) -> RewriteAllowance:
+        row = fetch_one(connection,
+            """
+            select
+              count(*) filter (where mode = 'regeneration' and status = 'succeeded') as used,
+              count(*) filter (
+                where mode = 'regeneration' and status = 'started' and lease_expires_at > utc_now()
+              ) as reserved
+            from section_regeneration_batches
+            where report_id = ?1 and section_key = ?2
+            """,
+            report_id,
+            section_key,
+        )
+        return RewriteAllowance(quota=quota, used=row["used"], reserved=row["reserved"])
+
+    return await database.read(operation)
 
 
 async def latest_successful_input_fingerprint(
-    pool: asyncpg.Pool,
+    database: SQLiteDatabase,
     *,
     report_id: UUID,
     section_key: str,
 ) -> str | None:
     """读取目标页面最近一次完整成功生成所冻结的输入指纹。"""
-    value = await pool.fetchval(
-        """
-        select input_fingerprint
-        from section_regeneration_batches
-        where report_id = $1 and section_key = $2 and status = 'succeeded'
-        -- 次序列用 started_at：本表没有 created_at，它就是创建时刻（DEFAULT now()），
-        -- 且与迁移里的 section_regeneration_batches_section_idx 同序，可直接走该索引。
-        order by finished_at desc, started_at desc
-        limit 1
-        """,
-        report_id,
-        section_key,
-    )
-    return value or None
+
+    def operation(connection: sqlite3.Connection) -> str | None:
+        value = fetch_value(connection,
+            """
+            select input_fingerprint
+            from section_regeneration_batches
+            where report_id = ?1 and section_key = ?2 and status = 'succeeded'
+            -- 次序列用 started_at：本表没有 created_at，它就是创建时刻（DEFAULT utc_now()），
+            -- 且与迁移里的 section_regeneration_batches_section_idx 同序，可直接走该索引。
+            order by finished_at desc, started_at desc
+            limit 1
+            """,
+            report_id,
+            section_key,
+        )
+        return value or None
+
+    return await database.read(operation)

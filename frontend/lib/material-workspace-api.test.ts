@@ -1,7 +1,8 @@
+// @vitest-environment happy-dom
 // ABOUTME: 资料工作区前端硬边界与用途合同的回归测试。
 // ABOUTME: 测试不调用真实存储或模型，只验证浏览器必须 fail-loud 的确定性合同。
 
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   confirmMaterialSet,
@@ -16,7 +17,6 @@ import {
 } from "./material-workspace-api";
 import { parseMaterialWorkspace } from "./material-workspace-contract";
 
-vi.mock("./supabase", () => ({ accessToken: async () => "test-token" }));
 
 const workspace = (
   reportId: string,
@@ -71,6 +71,7 @@ const reportFileIntake = (reportId: string, projectionSeq = 1) => ({
 
 describe("material workspace browser contract", () => {
   afterEach(() => vi.unstubAllGlobals());
+  beforeEach(() => vi.stubGlobal("XMLHttpRequest", undefined));
 
   it("将 fetch 传输失败映射为稳定、可行动的资料域错误", async () => {
     vi.stubGlobal(

@@ -1,7 +1,7 @@
 // ABOUTME: 资料工作区前端合同与受保护 API 客户端，保持资料状态独立于 Report/AppProvider；报告文件上传经 XMLHttpRequest 回报进度，非浏览器环境自动回退 fetch。
 // ABOUTME: Uses the server's current file intake and preparation contracts.
 
-import { API_BASE } from "./api";
+import { localApiFetch, localSessionHeaders } from "./local-session";
 import { parseErrorResponse } from "./api-error";
 import { parseReportPreparation } from "./contract-parser";
 import {
@@ -15,7 +15,6 @@ import type {
   UserFileDeclaration,
 } from "./material-workspace.generated";
 import type { ReportPreparationProjection } from "./report-api.generated";
-import { accessToken } from "./supabase";
 
 export type { PrimaryInputMode } from "./material-workspace.generated";
 
@@ -48,26 +47,17 @@ export function selectReportFileIntakeSnapshot(
   return incoming;
 }
 
-async function bearerHeaders(json = true): Promise<Record<string, string>> {
-  const token = await accessToken();
-  if (!token) throw new Error("登录状态已失效，请重新登录");
-  return {
-    Authorization: `Bearer ${token}`,
-    ...(json ? { "Content-Type": "application/json" } : {}),
-  };
-}
-
 /** 409 语义统一映射为可识别的工作区冲突错误；消息来自 parseErrorResponse 的领域投影。 */
 async function conflictError(response: Response, fallback: string): Promise<MaterialWorkspaceConflictError> {
   return new MaterialWorkspaceConflictError((await parseErrorResponse(response, fallback)).message);
 }
 
 async function materialApiFetch(
-  input: RequestInfo | URL,
+  input: string,
   init?: RequestInit,
 ): Promise<Response> {
   try {
-    return await fetch(input, init);
+    return await localApiFetch(input, init);
   } catch (cause) {
     throw new Error("无法连接资料工作区，请检查网络后重试", { cause });
   }
@@ -112,10 +102,10 @@ export async function updateReportPrimaryInputMode(
   baseReportStateSeq: number,
 ): Promise<MaterialWorkspaceSnapshot> {
   const response = await materialApiFetch(
-    `${API_BASE}/api/reports/${encodeURIComponent(reportId)}/primary-input-mode`,
+    `/api/reports/${encodeURIComponent(reportId)}/primary-input-mode`,
     {
       method: "PATCH",
-      headers: await bearerHeaders(),
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         primary_input_mode: primaryInputMode,
         base_report_state_seq: baseReportStateSeq,
@@ -153,16 +143,15 @@ async function reportFileIntakeRequest(
 }
 
 function reportUrl(reportId: string, suffix: string): string {
-  return `${API_BASE}/api/reports/${encodeURIComponent(reportId)}${suffix}`;
+  return `/api/reports/${encodeURIComponent(reportId)}${suffix}`;
 }
 
 export async function fetchMaterialWorkspace(reportId: string): Promise<MaterialWorkspaceSnapshot> {
-  return materialWorkspaceRequest(reportUrl(reportId, "/material-workspace"), { headers: await bearerHeaders(false) });
+  return materialWorkspaceRequest(reportUrl(reportId, "/material-workspace"));
 }
 
 export async function fetchReportFileIntake(reportId: string): Promise<ReportFileIntake> {
   return reportFileIntakeRequest(reportUrl(reportId, "/file-intake"), {
-    headers: await bearerHeaders(false),
   });
 }
 
@@ -171,8 +160,7 @@ export async function fetchReportPreparation(
 ): Promise<ReportPreparation> {
   return parseReportPreparation(
     await materialRequest(reportUrl(reportId, "/preparation"), {
-      headers: await bearerHeaders(false),
-    }),
+      }),
   );
 }
 
@@ -186,7 +174,7 @@ export async function uploadReportFiles(
   for (const file of files) form.append("files", file);
   form.append("declarations", JSON.stringify(declarations));
   const url = reportUrl(reportId, "/file-intake/files");
-  const headers = await bearerHeaders(false);
+  const headers = localSessionHeaders();
   const response = supportsXhrUpload()
     ? await xhrUploadFetch(url, form, headers, onProgress)
     : await materialApiFetch(url, { method: "POST", headers, body: form });
@@ -207,7 +195,7 @@ export async function updateReportFileDeclaration(
     reportUrl(reportId, `/file-intake/files/${encodeURIComponent(bindingId)}`),
     {
       method: "PATCH",
-      headers: await bearerHeaders(),
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ declaration, expected_revision: expectedRevision }),
     },
   );
@@ -225,7 +213,7 @@ export async function updateReportFileSourceLabel(
     reportUrl(reportId, `/file-intake/files/${encodeURIComponent(bindingId)}/label`),
     {
       method: "PATCH",
-      headers: await bearerHeaders(),
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ source_label: sourceLabel }),
     },
   );
@@ -241,7 +229,7 @@ export async function updateLayoutAssetCaption(
     reportUrl(reportId, `/layout-assets/${encodeURIComponent(assetId)}/caption`),
     {
       method: "PATCH",
-      headers: await bearerHeaders(),
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ caption }),
     },
   );
@@ -262,7 +250,7 @@ export async function updateLayoutAssetCertificateFact(
     reportUrl(reportId, `/layout-assets/${encodeURIComponent(assetId)}/certificate-fact`),
     {
       method: "PATCH",
-      headers: await bearerHeaders(),
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify(fact),
     },
   );
@@ -274,7 +262,7 @@ export async function removeReportFile(
 ): Promise<ReportFileIntake> {
   return reportFileIntakeRequest(
     reportUrl(reportId, `/file-intake/files/${encodeURIComponent(bindingId)}/remove`),
-    { method: "POST", headers: await bearerHeaders(false) },
+    { method: "POST", headers: localSessionHeaders() },
   );
 }
 
@@ -284,7 +272,7 @@ export async function restoreReportFile(
 ): Promise<ReportFileIntake> {
   return reportFileIntakeRequest(
     reportUrl(reportId, `/file-intake/files/${encodeURIComponent(bindingId)}/restore`),
-    { method: "POST", headers: await bearerHeaders(false) },
+    { method: "POST", headers: localSessionHeaders() },
   );
 }
 
@@ -294,7 +282,6 @@ export async function restoreReportFile(
 export async function confirmMaterialSet(reportId: string): Promise<ReportFileIntake> {
   const response = await materialApiFetch(reportUrl(reportId, "/file-intake/confirm"), {
     method: "POST",
-    headers: await bearerHeaders(false),
   });
   if (!response.ok) throw await parseErrorResponse(response, "资料集确认失败");
   return parseReportFileIntake(await response.json());

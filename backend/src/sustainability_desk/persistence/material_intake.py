@@ -8,7 +8,15 @@ from datetime import datetime, timezone
 from typing import Literal
 from uuid import UUID
 
-import asyncpg
+import sqlite3
+
+from sustainability_desk.persistence.sqlite_db import (
+    SQLiteDatabase,
+    fetch_value,
+    fetch_one,
+    fetch_all,
+    execute,
+)
 
 from sustainability_desk.material.intake.models import (
     MaterialIngressDecision,
@@ -63,24 +71,24 @@ REPORT_FILE_CAPACITY_COUNT_SQL = """
     select count(*)
     from report_material_bindings binding
     join material_sources source on source.id = binding.source_id
-    where binding.workspace_id = $1 and binding.status = 'active'
+    where binding.workspace_id = ?1 and binding.status = 'active'
       and source.status not in ('failed', 'deleted')
 """
 
 
-async def active_report_file_count(
-    connection: asyncpg.Connection,
+def active_report_file_count(
+    connection: sqlite3.Connection,
     workspace_id: UUID,
 ) -> int:
     """统一计算占用当前报告文件额度的 active 且准入成功文件。"""
 
     return int(
-        await connection.fetchval(REPORT_FILE_CAPACITY_COUNT_SQL, workspace_id)
+        fetch_value(connection, REPORT_FILE_CAPACITY_COUNT_SQL, workspace_id)
     )
 
 
 async def record_ingress_decisions(
-    pool: asyncpg.Pool,
+    database: SQLiteDatabase,
     *,
     account_id: UUID,
     workspace_id: UUID,
@@ -88,14 +96,15 @@ async def record_ingress_decisions(
 ) -> None:
     """把准入决定追加到 workspace 审计流；不在事件中复制文件正文。"""
 
-    if not decisions:
-        return
-    async with pool.acquire() as conn, conn.transaction():
-        owned = await conn.fetchval(
+    def operation(connection: sqlite3.Connection) -> None:
+
+        if not decisions:
+            return
+        owned = fetch_value(connection,
             """
             select 1 from material_workspaces
-            where id = $1 and account_id = $2 and status = 'active'
-            for update
+            where id = ?1 and account_id = ?2 and status = 'active'
+
             """,
             workspace_id,
             account_id,
@@ -103,20 +112,22 @@ async def record_ingress_decisions(
         if owned is None:
             raise MaterialOwnershipError(str(workspace_id))
         for decision in decisions:
-            await conn.execute(
+            execute(connection,
                 """
                 insert into material_events
                   (workspace_id, source_id, actor, event_type, payload)
-                values ($1, $2, 'system', 'source_ingress_decided', $3)
+                values (?1, ?2, 'system', 'source_ingress_decided', ?3)
                 """,
                 workspace_id,
                 decision.source_id,
                 decision.model_dump(mode="json"),
             )
 
+    return await database.write(operation)
+
 
 async def record_source_review_decision(
-    pool: asyncpg.Pool,
+    database: SQLiteDatabase,
     *,
     account_id: UUID,
     workspace_id: UUID,
@@ -124,14 +135,15 @@ async def record_source_review_decision(
 ) -> None:
     """追加一项绑定当前解析指纹的人类裁决。"""
 
-    async with pool.acquire() as conn, conn.transaction():
-        row = await conn.fetchrow(
+    def operation(connection: sqlite3.Connection) -> None:
+
+        row = fetch_one(connection,
             """
             select *
             from material_sources
-            where id = $1 and workspace_id = $2 and account_id = $3
+            where id = ?1 and workspace_id = ?2 and account_id = ?3
               and status = 'needs_attention'
-            for update
+
             """,
             decision.source_id,
             workspace_id,
@@ -145,11 +157,11 @@ async def record_source_review_decision(
             != decision.normalized_material_fingerprint
         ):
             raise MaterialStateConflictError("资料解析结果已变化")
-        await conn.execute(
+        execute(connection,
             """
             insert into material_events
               (workspace_id, source_id, actor, event_type, payload)
-            values ($1, $2, $3, 'source_review_decided', $4)
+            values (?1, ?2, ?3, 'source_review_decided', ?4)
             """,
             workspace_id,
             decision.source_id,
@@ -157,34 +169,41 @@ async def record_source_review_decision(
             decision.model_dump(mode="json", exclude={"actor"}),
         )
 
+    return await database.write(operation)
 
-async def get_latest_source_review_decisions(
-    pool: asyncpg.Pool | asyncpg.Connection,
-    *,
+
+def _latest_source_review_decisions(
+    connection: sqlite3.Connection,
     workspace_id: UUID,
 ) -> dict[UUID, MaterialSourceReviewDecision]:
-    """按 Source 返回最近裁决；消费者仍须校验当前解析指纹。"""
-
-    rows = await pool.fetch(
+    """Resolve each source's last human decision from its ordered audit events."""
+    rows = fetch_all(
+        connection,
         """
-        select distinct on (source_id) source_id, actor, payload
-        from material_events
-        where workspace_id = $1
-          and event_type = 'source_review_decided'
-          and source_id is not null
-        order by source_id, id desc
+        SELECT event.payload, event.actor FROM material_events event
+        JOIN (
+            SELECT max(id) AS id FROM material_events
+            WHERE workspace_id = ? AND event_type = 'source_review_decided' AND source_id IS NOT NULL
+            GROUP BY source_id
+        ) latest ON latest.id = event.id
         """,
         workspace_id,
     )
-    decisions = []
-    for row in rows:
-        payload = dict(row["payload"])
-        payload["actor"] = row["actor"]
-        decisions.append(MaterialSourceReviewDecision.model_validate(payload))
+    decisions = (
+        MaterialSourceReviewDecision.model_validate(row["payload"] | {"actor": row["actor"]})
+        for row in rows
+    )
     return {decision.source_id: decision for decision in decisions}
 
 
-def _workspace(row: asyncpg.Record) -> MaterialWorkspace:
+async def get_latest_source_review_decisions(
+    database: SQLiteDatabase, *, workspace_id: UUID
+) -> dict[UUID, MaterialSourceReviewDecision]:
+    """Read decisions for one workspace, with source-revision checks left to the caller."""
+    return await database.read(lambda connection: _latest_source_review_decisions(connection, workspace_id))
+
+
+def _workspace(row: sqlite3.Row) -> MaterialWorkspace:
     return MaterialWorkspace(
         id=row["id"],
         account_id=row["account_id"],
@@ -199,7 +218,7 @@ def _workspace(row: asyncpg.Record) -> MaterialWorkspace:
     )
 
 
-def _source(row: asyncpg.Record) -> MaterialSource:
+def _source(row: sqlite3.Row) -> MaterialSource:
     normalized = row["normalized_material"]
     error = row["error"]
     fragments = (
@@ -228,17 +247,17 @@ def _source(row: asyncpg.Record) -> MaterialSource:
         ),
         has_normalized_material=(
             bool(row["has_normalized_material"])
-            if "has_normalized_material" in row
+            if "has_normalized_material" in row.keys()
             else normalized is not None
         ),
         normalized_fragment_count=(
             int(row["normalized_fragment_count"])
-            if "normalized_fragment_count" in row
+            if "normalized_fragment_count" in row.keys()
             else len(fragments)
         ),
         normalized_fragment_kinds=(
             list(row["normalized_fragment_kinds"] or [])
-            if "normalized_fragment_kinds" in row
+            if "normalized_fragment_kinds" in row.keys()
             else sorted({fragment.kind for fragment in fragments})
         ),
         processing_steps=[
@@ -252,7 +271,7 @@ def _source(row: asyncpg.Record) -> MaterialSource:
     )
 
 
-def _report_material_binding(row: asyncpg.Record) -> ReportMaterialBinding:
+def _report_material_binding(row: sqlite3.Row) -> ReportMaterialBinding:
     return ReportMaterialBinding(
         binding_id=row["binding_id"],
         workspace_id=row["workspace_id"],
@@ -265,7 +284,7 @@ def _report_material_binding(row: asyncpg.Record) -> ReportMaterialBinding:
     )
 
 
-def _declaration_revision(row: asyncpg.Record) -> UserFileDeclarationRevision:
+def _declaration_revision(row: sqlite3.Row) -> UserFileDeclarationRevision:
     return UserFileDeclarationRevision(
         revision_id=row["declaration_revision_id"],
         binding_id=row["binding_id"],
@@ -279,7 +298,7 @@ def _declaration_revision(row: asyncpg.Record) -> UserFileDeclarationRevision:
 
 
 async def get_or_create_workspace(
-    pool: asyncpg.Pool,
+    database: SQLiteDatabase,
     *,
     account_id: UUID,
     report_id: UUID,
@@ -287,29 +306,30 @@ async def get_or_create_workspace(
     contract_version: str,
 ) -> MaterialWorkspace:
     """在 Report 所有权锁内返回同目标活动 workspace，或建立一份新的 typed state。"""
-    async with pool.acquire() as conn, conn.transaction():
-        owned = await conn.fetchval(
-            "select id from reports where id = $1 and account_id = $2 and status = 'active' for update",
+
+    def operation(connection: sqlite3.Connection) -> MaterialWorkspace:
+        owned = fetch_value(connection,
+            "select id from reports where id = ?1 and account_id = ?2 and status = 'active' ",
             report_id,
             account_id,
         )
         if owned is None:
             raise MaterialOwnershipError(str(report_id))
-        known = await conn.fetchrow(
+        known = fetch_one(connection,
             """
             select * from material_workspaces
-            where report_id = $1 and status = 'active'
+            where report_id = ?1 and status = 'active'
             """,
             report_id,
         )
         if known is not None:
             return _workspace(known)
         state = WorkspaceState()
-        row = await conn.fetchrow(
+        row = fetch_one(connection,
             """
             insert into material_workspaces
               (account_id, report_id, adapter_id, contract_version, state)
-            values ($1, $2, $3, $4, $5)
+            values (?1, ?2, ?3, ?4, ?5)
             returning *
             """,
             account_id,
@@ -318,19 +338,21 @@ async def get_or_create_workspace(
             contract_version,
             state.model_dump(mode="json"),
         )
-        await conn.execute(
+        execute(connection,
             """
             insert into material_events (workspace_id, actor, event_type, payload)
-            values ($1, 'system', 'workspace_created', $2)
+            values (?1, 'system', 'workspace_created', ?2)
             """,
             row["id"],
             {"adapterId": adapter_id, "contractVersion": contract_version},
         )
-    return _workspace(row)
+        return _workspace(row)
+
+    return await database.write(operation)
 
 
 async def record_material_set_confirmation(
-    pool: asyncpg.Pool,
+    database: SQLiteDatabase,
     *,
     account_id: UUID,
     workspace_id: UUID,
@@ -339,30 +361,34 @@ async def record_material_set_confirmation(
 ) -> None:
     """落下资料集确认时间与指纹；失效判定由调用方在读取时对当前 active binding 集重算比对。"""
 
-    updated = await pool.execute(
-        """
-        update material_workspaces
-        set material_set_confirmed_at = $3,
-            material_set_confirmed_fingerprint = $4
-        where id = $1 and account_id = $2
-        """,
-        workspace_id,
-        account_id,
-        confirmed_at,
-        fingerprint,
-    )
-    if updated == "UPDATE 0":
-        raise MaterialOwnershipError(str(workspace_id))
+    def operation(connection: sqlite3.Connection) -> None:
+
+        updated = execute(connection,
+            """
+            update material_workspaces
+            set material_set_confirmed_at = ?3,
+                material_set_confirmed_fingerprint = ?4
+            where id = ?1 and account_id = ?2
+            """,
+            workspace_id,
+            account_id,
+            confirmed_at,
+            fingerprint,
+        )
+        if updated.rowcount == 0:
+            raise MaterialOwnershipError(str(workspace_id))
+
+    return await database.write(operation)
 
 
-async def get_snapshot(
-    pool: asyncpg.Pool | asyncpg.Connection,
+def get_snapshot(
+    connection: sqlite3.Connection,
     *,
     account_id: UUID,
     workspace_id: UUID,
 ) -> MaterialSnapshot:
     """Fetch the workspace state and source summaries without file bodies or object paths."""
-    workspace_row = await pool.fetchrow(
+    workspace_row = fetch_one(connection,
         """
         select workspace.*,
                coalesce(
@@ -371,47 +397,44 @@ async def get_snapshot(
                  1
                ) as projection_seq
         from material_workspaces workspace
-        where workspace.id = $1 and workspace.account_id = $2
+        where workspace.id = ?1 and workspace.account_id = ?2
         """,
         workspace_id,
         account_id,
     )
     if workspace_row is None:
         raise MaterialOwnershipError(str(workspace_id))
-    source_rows = await pool.fetch(
+    source_rows = fetch_all(connection,
         """
         select id, workspace_id, account_id, source_label, original_filename,
-               ''::text as object_path, kind, media_type, size_bytes, sha256,
+               '' as object_path, kind, media_type, size_bytes, sha256,
                scope_kind, report_section_ids, status,
-               null::jsonb as normalized_material,
+               null as normalized_material,
                normalized_material is not null as has_normalized_material,
-               coalesce(jsonb_array_length(normalized_material -> 'fragments'), 0)
+               coalesce(json_array_length(normalized_material -> 'fragments'), 0)
                  as normalized_fragment_count,
-               coalesce(
-                 array(
-                   select distinct fragment ->> 'kind'
-                   from jsonb_array_elements(
-                     coalesce(normalized_material -> 'fragments', '[]'::jsonb)
-                   ) as fragment
-                   order by 1
-                 ),
-                 array[]::text[]
-               ) as normalized_fragment_kinds,
+               (
+                 select json_group_array(kind) from (
+                    select distinct fragment.value ->> 'kind' as kind
+                    from json_each(normalized_material, '$.fragments') fragment
+                    order by kind
+                 )
+               ) as "normalized_fragment_kinds [JSON_TEXT]",
                processing_steps, error, created_at, updated_at
         from material_sources
-        where workspace_id = $1 and account_id = $2
+        where workspace_id = ?1 and account_id = ?2
         order by created_at, id
         """,
         workspace_id,
         account_id,
     )
-    ingress_rows = await pool.fetch(
+    ingress_rows = fetch_all(connection,
         """
         select payload
         from (
           select id, payload
           from material_events
-          where workspace_id = $1 and event_type = 'source_ingress_decided'
+          where workspace_id = ?1 and event_type = 'source_ingress_decided'
           order by id desc
           limit 200
         ) recent
@@ -419,10 +442,7 @@ async def get_snapshot(
         """,
         workspace_id,
     )
-    review_decisions = await get_latest_source_review_decisions(
-        pool,
-        workspace_id=workspace_id,
-    )
+    review_decisions = _latest_source_review_decisions(connection, workspace_id)
     return MaterialSnapshot(
         workspace=_workspace(workspace_row),
         sources=[_source(row) for row in source_rows],
@@ -433,14 +453,14 @@ async def get_snapshot(
         review_decisions=review_decisions,
         projection_seq=(
             int(workspace_row["projection_seq"])
-            if "projection_seq" in workspace_row
+            if "projection_seq" in workspace_row.keys()
             else int(workspace_row["state_seq"])
         ),
     )
 
 
 async def reserve_report_file_upload(
-    pool: asyncpg.Pool,
+    database: SQLiteDatabase,
     *,
     account_id: UUID,
     workspace_id: UUID,
@@ -452,46 +472,47 @@ async def reserve_report_file_upload(
 ) -> tuple[MaterialSource, ReportMaterialBinding, bool]:
     """原子登记物理 Source、报告 Binding 与首个声明 Revision。"""
 
-    now = datetime.now(timezone.utc)
-    preflight = ProcessingStep(
-        step="validated",
-        processor="deterministic",
-        status="warning" if file.quality_flags else "succeeded",
-        parser="file-signature",
-        input_fingerprint=file.sha256,
-        output_fingerprint=file.sha256,
-        quality_flags=file.quality_flags,
-        message="文件已通过准入检查；尚未开始 File Agent 处理。",
-        started_at=now,
-        completed_at=now,
-    )
-    try:
-        async with pool.acquire() as conn, conn.transaction():
-            workspace = await conn.fetchrow(
+    def operation(connection: sqlite3.Connection) -> tuple[MaterialSource, ReportMaterialBinding, bool]:
+
+        now = datetime.now(timezone.utc)
+        preflight = ProcessingStep(
+            step="validated",
+            processor="deterministic",
+            status="warning" if file.quality_flags else "succeeded",
+            parser="file-signature",
+            input_fingerprint=file.sha256,
+            output_fingerprint=file.sha256,
+            quality_flags=file.quality_flags,
+            message="文件已通过准入检查；尚未开始 File Agent 处理。",
+            started_at=now,
+            completed_at=now,
+        )
+        try:
+            workspace = fetch_one(connection,
                 """
                 select id from material_workspaces
-                where id = $1 and account_id = $2 and status = 'active'
-                for update
+                where id = ?1 and account_id = ?2 and status = 'active'
+
                 """,
                 workspace_id,
                 account_id,
             )
             if workspace is None:
                 raise MaterialOwnershipError(str(workspace_id))
-            existing = await conn.fetchrow(
+            existing = fetch_one(connection,
                 """
                 select source.*
                 from material_sources source
-                where source.workspace_id = $1 and source.account_id = $2
-                  and source.sha256 = $3 and source.status <> 'deleted'
-                for update
+                where source.workspace_id = ?1 and source.account_id = ?2
+                  and source.sha256 = ?3 and source.status <> 'deleted'
+
                 """,
                 workspace_id,
                 account_id,
                 file.sha256,
             )
             if existing is not None:
-                binding_row = await conn.fetchrow(
+                binding_row = fetch_one(connection,
                     """
                     select binding.id as binding_id, binding.workspace_id,
                            binding.source_id, binding.status as binding_status,
@@ -503,19 +524,13 @@ async def reserve_report_file_upload(
                            revision.topic_tags, revision.asset_title,
                            revision.created_at as declared_at
                     from report_material_bindings binding
-                    join lateral (
-                      select *
-                      from user_file_declaration_revisions
-                      where binding_id = binding.id
-                      order by revision desc
-                      limit 1
-                    ) revision on true
-                    where binding.workspace_id = $1 and binding.source_id = $2
+                    join current_file_declarations revision on revision.binding_id = binding.id
+                    where binding.workspace_id = ?1 and binding.source_id = ?2
                       and binding.status <> 'superseded'
                     order by case binding.status when 'active' then 0 else 1 end,
                              binding.created_at desc
                     limit 1
-                    for update of binding
+
                     """,
                     workspace_id,
                     existing["id"],
@@ -535,18 +550,18 @@ async def reserve_report_file_upload(
                         "相同文件已有不同声明；请编辑既有文件说明"
                     )
                 return _source(existing), binding, True
-            count = await active_report_file_count(conn, workspace_id)
+            count = active_report_file_count(connection, workspace_id)
             if count >= max_files_per_report:
                 raise ReportFileCapacityError(
                     f"当前报告最多接纳 {max_files_per_report} 份文件"
                 )
-            row = await conn.fetchrow(
+            row = fetch_one(connection,
                 """
                 insert into material_sources
                   (workspace_id, account_id, source_label, original_filename, object_path,
                    kind, media_type, size_bytes, sha256, scope_kind, report_section_ids,
                    processing_steps)
-                values ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'uncertain', '{}', $10)
+                values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'uncertain', '[]', ?10)
                 returning *
                 """,
                 workspace_id,
@@ -560,10 +575,10 @@ async def reserve_report_file_upload(
                 file.sha256,
                 [preflight.model_dump(mode="json")],
             )
-            binding_row = await conn.fetchrow(
+            binding_row = fetch_one(connection,
                 """
                 insert into report_material_bindings (workspace_id, source_id)
-                values ($1, $2)
+                values (?1, ?2)
                 returning id as binding_id, workspace_id, source_id,
                           status as binding_status,
                           created_at as binding_created_at,
@@ -573,12 +588,12 @@ async def reserve_report_file_upload(
                 workspace_id,
                 row["id"],
             )
-            revision_id = await conn.fetchval(
+            revision_id = fetch_value(connection,
                 """
                 insert into user_file_declaration_revisions
                   (binding_id, workspace_id, revision, description, role,
                    topic_tags, asset_title)
-                values ($1, $2, 1, $3, $4, $5, $6)
+                values (?1, ?2, 1, ?3, ?4, ?5, ?6)
                 returning id
                 """,
                 binding_row["binding_id"],
@@ -588,10 +603,10 @@ async def reserve_report_file_upload(
                 declaration.topic_tags,
                 declaration.asset_title,
             )
-            await conn.execute(
+            execute(connection,
                 """
                 insert into material_events (workspace_id, source_id, actor, event_type, payload)
-                values ($1, $2, 'user', 'report_file_registered', $3)
+                values (?1, ?2, 'user', 'report_file_registered', ?3)
                 """,
                 workspace_id,
                 row["id"],
@@ -604,22 +619,25 @@ async def reserve_report_file_upload(
                     "assetTitle": declaration.asset_title,
                 },
             )
-    except asyncpg.UniqueViolationError as error:
-        raise MaterialDuplicateSourceError(file.sha256) from error
-    return _source(row), _report_material_binding(binding_row), False
+        except sqlite3.IntegrityError as error:
+            if error.sqlite_errorcode != sqlite3.SQLITE_CONSTRAINT_UNIQUE:
+                raise
+            raise MaterialDuplicateSourceError(file.sha256) from error
+        return _source(row), _report_material_binding(binding_row), False
+
+    return await database.write(operation)
 
 
-async def list_report_file_declarations(
-    pool: asyncpg.Pool,
+def read_report_file_declarations(
+    connection: sqlite3.Connection,
     *,
     account_id: UUID,
     workspace_id: UUID,
 ) -> list[
     tuple[MaterialSource, ReportMaterialBinding, UserFileDeclarationRevision]
 ]:
-    """读取全部 Binding 及其最新声明；removed 仍可见且物理 Source 保留。"""
-
-    rows = await pool.fetch(
+    """Read each binding and its current declaration in the caller’s SQLite transaction."""
+    rows = fetch_all(connection,
         """
         select source.*, binding.id as binding_id, binding.source_id,
                binding.status as binding_status,
@@ -632,14 +650,8 @@ async def list_report_file_declarations(
                revision.created_at as declared_at
         from report_material_bindings binding
         join material_sources source on source.id = binding.source_id
-        join lateral (
-          select *
-          from user_file_declaration_revisions
-          where binding_id = binding.id
-          order by revision desc
-          limit 1
-        ) revision on true
-        where binding.workspace_id = $1 and source.account_id = $2
+        join current_file_declarations revision on revision.binding_id = binding.id
+        where binding.workspace_id = ?1 and source.account_id = ?2
         order by binding.created_at asc
         """,
         workspace_id,
@@ -655,8 +667,22 @@ async def list_report_file_declarations(
     ]
 
 
+async def list_report_file_declarations(
+    database: SQLiteDatabase,
+    *,
+    account_id: UUID,
+    workspace_id: UUID,
+) -> list[
+    tuple[MaterialSource, ReportMaterialBinding, UserFileDeclarationRevision]
+]:
+    """Read current declarations, including removed bindings for the intake UI."""
+    return await database.read(lambda connection: read_report_file_declarations(
+        connection, account_id=account_id, workspace_id=workspace_id,
+    ))
+
+
 async def update_report_file_source_label(
-    pool: asyncpg.Pool,
+    database: SQLiteDatabase,
     *,
     account_id: UUID,
     workspace_id: UUID,
@@ -665,28 +691,32 @@ async def update_report_file_source_label(
 ) -> None:
     """幂等覆盖文件展示名;original_filename 与声明历史不受影响,不产生 Revision。"""
 
-    result = await pool.execute(
-        """
-        update material_sources source
-        set source_label = $4, updated_at = now()
-        from report_material_bindings binding
-        where binding.id = $3
-          and binding.workspace_id = $2
-          and source.id = binding.source_id
-          and source.workspace_id = $2
-          and source.account_id = $1
-        """,
-        account_id,
-        workspace_id,
-        binding_id,
-        source_label,
-    )
-    if result != "UPDATE 1":
-        raise MaterialOwnershipError(str(binding_id))
+    def operation(connection: sqlite3.Connection) -> None:
+
+        result = execute(connection,
+            """
+            update material_sources AS source
+            set source_label = ?4, updated_at = utc_now()
+            from report_material_bindings binding
+            where binding.id = ?3
+              and binding.workspace_id = ?2
+              and source.id = binding.source_id
+              and source.workspace_id = ?2
+              and source.account_id = ?1
+            """,
+            account_id,
+            workspace_id,
+            binding_id,
+            source_label,
+        )
+        if result.rowcount != 1:
+            raise MaterialOwnershipError(str(binding_id))
+
+    return await database.read(operation)
 
 
 async def update_report_file_declaration(
-    pool: asyncpg.Pool,
+    database: SQLiteDatabase,
     *,
     account_id: UUID,
     workspace_id: UUID,
@@ -696,15 +726,16 @@ async def update_report_file_declaration(
 ) -> UserFileDeclarationRevision:
     """在 Binding 锁内追加不可变声明 Revision，不原地覆盖历史。"""
 
-    async with pool.acquire() as conn, conn.transaction():
-        binding = await conn.fetchrow(
+    def operation(connection: sqlite3.Connection) -> UserFileDeclarationRevision:
+
+        binding = fetch_one(connection,
             """
             select binding.id, binding.status, binding.source_id
             from report_material_bindings binding
             join material_sources source on source.id = binding.source_id
-            where binding.id = $1 and binding.workspace_id = $2
-              and source.account_id = $3
-            for update of binding
+            where binding.id = ?1 and binding.workspace_id = ?2
+              and source.account_id = ?3
+
             """,
             binding_id,
             workspace_id,
@@ -714,11 +745,11 @@ async def update_report_file_declaration(
             raise MaterialOwnershipError(str(binding_id))
         if binding["status"] != "active":
             raise ReportMaterialBindingStateError("只有 active Binding 可以编辑声明")
-        current_revision = await conn.fetchval(
+        current_revision = fetch_value(connection,
             """
             select revision
             from user_file_declaration_revisions
-            where binding_id = $1
+            where binding_id = ?1
             order by revision desc
             limit 1
             """,
@@ -726,12 +757,12 @@ async def update_report_file_declaration(
         )
         if current_revision != expected_revision:
             raise MaterialStateConflictError("文件说明已被其他操作更新")
-        row = await conn.fetchrow(
+        row = fetch_one(connection,
             """
             insert into user_file_declaration_revisions
               (binding_id, workspace_id, revision, description, role,
                topic_tags, asset_title)
-            values ($1, $2, $3, $4, $5, $6, $7)
+            values (?1, ?2, ?3, ?4, ?5, ?6, ?7)
             returning id as declaration_revision_id, binding_id, revision,
                       description, role, topic_tags, asset_title,
                       created_at as declared_at
@@ -744,10 +775,10 @@ async def update_report_file_declaration(
             declaration.topic_tags,
             declaration.asset_title,
         )
-        await conn.execute(
+        execute(connection,
             """
             insert into material_events (workspace_id, source_id, actor, event_type, payload)
-            values ($1, $2, 'user', 'report_file_declaration_updated', $3)
+            values (?1, ?2, 'user', 'report_file_declaration_updated', ?3)
             """,
             workspace_id,
             binding["source_id"],
@@ -760,11 +791,13 @@ async def update_report_file_declaration(
                 "revision": row["revision"],
             },
         )
-    return _declaration_revision(row)
+        return _declaration_revision(row)
+
+    return await database.write(operation)
 
 
 async def remove_report_material_binding(
-    pool: asyncpg.Pool,
+    database: SQLiteDatabase,
     *,
     account_id: UUID,
     workspace_id: UUID,
@@ -772,15 +805,16 @@ async def remove_report_material_binding(
 ) -> None:
     """幂等软移出 Binding；不改变 Source 状态，不删除主对象或备份。"""
 
-    async with pool.acquire() as conn, conn.transaction():
-        row = await conn.fetchrow(
+    def operation(connection: sqlite3.Connection) -> None:
+
+        row = fetch_one(connection,
             """
             select binding.status, binding.source_id
             from report_material_bindings binding
             join material_sources source on source.id = binding.source_id
-            where binding.id = $1 and binding.workspace_id = $2
-              and source.account_id = $3
-            for update of binding
+            where binding.id = ?1 and binding.workspace_id = ?2
+              and source.account_id = ?3
+
             """,
             binding_id,
             workspace_id,
@@ -792,27 +826,29 @@ async def remove_report_material_binding(
             raise ReportMaterialBindingStateError("superseded Binding 不能移出")
         if row["status"] == "removed":
             return
-        await conn.execute(
+        execute(connection,
             """
             update report_material_bindings
-            set status = 'removed', removed_at = now(), updated_at = now()
-            where id = $1
+            set status = 'removed', removed_at = utc_now(), updated_at = utc_now()
+            where id = ?1
             """,
             binding_id,
         )
-        await conn.execute(
+        execute(connection,
             """
             insert into material_events (workspace_id, source_id, actor, event_type, payload)
-            values ($1, $2, 'user', 'report_material_binding_removed', $3)
+            values (?1, ?2, 'user', 'report_material_binding_removed', ?3)
             """,
             workspace_id,
             row["source_id"],
             {"bindingId": str(binding_id)},
         )
 
+    return await database.write(operation)
+
 
 async def restore_report_material_binding(
-    pool: asyncpg.Pool,
+    database: SQLiteDatabase,
     *,
     account_id: UUID,
     workspace_id: UUID,
@@ -821,26 +857,27 @@ async def restore_report_material_binding(
 ) -> None:
     """在容量锁内恢复 Binding；failed Source 不占文件额度。"""
 
-    async with pool.acquire() as conn, conn.transaction():
-        workspace = await conn.fetchval(
+    def operation(connection: sqlite3.Connection) -> None:
+
+        workspace = fetch_value(connection,
             """
             select 1 from material_workspaces
-            where id = $1 and account_id = $2 and status = 'active'
-            for update
+            where id = ?1 and account_id = ?2 and status = 'active'
+
             """,
             workspace_id,
             account_id,
         )
         if workspace is None:
             raise MaterialOwnershipError(str(workspace_id))
-        row = await conn.fetchrow(
+        row = fetch_one(connection,
             """
             select binding.status, binding.source_id, source.status as source_status
             from report_material_bindings binding
             join material_sources source on source.id = binding.source_id
-            where binding.id = $1 and binding.workspace_id = $2
-              and source.account_id = $3
-            for update of binding
+            where binding.id = ?1 and binding.workspace_id = ?2
+              and source.account_id = ?3
+
             """,
             binding_id,
             workspace_id,
@@ -853,56 +890,59 @@ async def restore_report_material_binding(
         if row["status"] == "superseded":
             raise ReportMaterialBindingStateError("superseded Binding 不能恢复")
         if row["source_status"] not in {"failed", "deleted"}:
-            count = await active_report_file_count(conn, workspace_id)
+            count = active_report_file_count(connection, workspace_id)
             if count >= max_files_per_report:
                 raise ReportFileCapacityError(
                     f"当前报告最多接纳 {max_files_per_report} 份文件"
                 )
-        conflicting = await conn.fetchval(
+        conflicting = fetch_value(connection,
             """
             select 1
             from report_material_bindings
-            where source_id = $1 and status = 'active' and id <> $2
+            where source_id = ?1 and status = 'active' and id <> ?2
             """,
             row["source_id"],
             binding_id,
         )
         if conflicting is not None:
             raise ReportMaterialBindingStateError("同一 Source 已有 active Binding")
-        await conn.execute(
+        execute(connection,
             """
             update report_material_bindings
-            set status = 'active', removed_at = null, updated_at = now()
-            where id = $1
+            set status = 'active', removed_at = null, updated_at = utc_now()
+            where id = ?1
             """,
             binding_id,
         )
-        await conn.execute(
+        execute(connection,
             """
             insert into material_events (workspace_id, source_id, actor, event_type, payload)
-            values ($1, $2, 'user', 'report_material_binding_restored', $3)
+            values (?1, ?2, 'user', 'report_material_binding_restored', ?3)
             """,
             workspace_id,
             row["source_id"],
             {"bindingId": str(binding_id)},
         )
 
+    return await database.write(operation)
+
 
 async def finalize_source_upload(
-    pool: asyncpg.Pool,
+    database: SQLiteDatabase,
     *,
     account_id: UUID,
     workspace_id: UUID,
     source_id: UUID,
     ingress_decision: MaterialIngressDecision,
-) -> MaterialSource:
+) -> bool:
     """对象写入成功后原子发布来源；解析调度由资料集确认路径统一触发。"""
-    async with pool.acquire() as conn, conn.transaction():
-        row = await conn.fetchrow(
+
+    def operation(connection: sqlite3.Connection) -> bool:
+        row = fetch_one(connection,
             """
             update material_sources
-            set status = 'ready', updated_at = now()
-            where id = $1 and workspace_id = $2 and account_id = $3
+            set status = 'ready', updated_at = utc_now()
+            where id = ?1 and workspace_id = ?2 and account_id = ?3
               and status = 'uploading'
             returning *
             """,
@@ -911,6 +951,12 @@ async def finalize_source_upload(
             account_id,
         )
         if row is None:
+            already_published = fetch_value(
+                connection, "SELECT 1 FROM material_sources WHERE id = ? AND workspace_id = ? AND account_id = ? AND status = 'ready'",
+                source_id, workspace_id, account_id,
+            )
+            if already_published is not None:
+                return False
             raise MaterialOwnershipError(str(source_id))
         route = next(
             (
@@ -920,31 +966,33 @@ async def finalize_source_upload(
             ),
             None,
         )
-        await conn.execute(
+        execute(connection,
             """
             insert into material_events
               (workspace_id, source_id, actor, event_type, payload)
-            values ($1, $2, 'system', 'extraction_deferred', $3)
+            values (?1, ?2, 'system', 'extraction_deferred', ?3)
             """,
             workspace_id,
             source_id,
             {"route": route},
         )
-        await conn.execute(
+        execute(connection,
             """
             insert into material_events
               (workspace_id, source_id, actor, event_type, payload)
-            values ($1, $2, 'system', 'source_ingress_decided', $3)
+            values (?1, ?2, 'system', 'source_ingress_decided', ?3)
             """,
             workspace_id,
             source_id,
             ingress_decision.model_dump(mode="json"),
         )
-    return _source(row)
+        return True
+
+    return await database.write(operation)
 
 
 async def fail_source_upload(
-    pool: asyncpg.Pool,
+    database: SQLiteDatabase,
     *,
     account_id: UUID,
     workspace_id: UUID,
@@ -953,12 +1001,13 @@ async def fail_source_upload(
     ingress_decision: MaterialIngressDecision | None = None,
 ) -> None:
     """把 durable upload intent 收敛为可见失败态，保留重试与审计依据。"""
-    async with pool.acquire() as conn, conn.transaction():
-        row = await conn.fetchrow(
+
+    def operation(connection: sqlite3.Connection) -> None:
+        row = fetch_one(connection,
             """
             update material_sources
-            set status = 'failed', error = $4, updated_at = now()
-            where id = $1 and workspace_id = $2 and account_id = $3
+            set status = 'failed', error = ?4, updated_at = utc_now()
+            where id = ?1 and workspace_id = ?2 and account_id = ?3
               and status = 'uploading'
             returning id
             """,
@@ -969,11 +1018,11 @@ async def fail_source_upload(
         )
         if row is None:
             raise MaterialOwnershipError(str(source_id))
-        await conn.execute(
+        execute(connection,
             """
             insert into material_events
               (workspace_id, source_id, actor, event_type, payload)
-            values ($1, $2, 'system', 'source_upload_failed', $3)
+            values (?1, ?2, 'system', 'source_upload_failed', ?3)
             """,
             workspace_id,
             source_id,
@@ -984,53 +1033,63 @@ async def fail_source_upload(
             },
         )
         if ingress_decision is not None:
-            await conn.execute(
+            execute(connection,
                 """
                 insert into material_events
                   (workspace_id, source_id, actor, event_type, payload)
-                values ($1, $2, 'system', 'source_ingress_decided', $3)
+                values (?1, ?2, 'system', 'source_ingress_decided', ?3)
                 """,
                 workspace_id,
                 source_id,
                 ingress_decision.model_dump(mode="json"),
             )
 
+    return await database.write(operation)
+
 
 async def get_workspace_by_report(
-    pool: asyncpg.Pool, *, account_id: UUID, report_id: UUID
+    database: SQLiteDatabase, *, account_id: UUID, report_id: UUID
 ) -> MaterialWorkspace | None:
     """按 Report 返回当前活动 workspace；无权访问与不存在均不泄露行。"""
-    row = await pool.fetchrow(
-        """
-        select * from material_workspaces
-        where report_id = $1 and account_id = $2 and status = 'active'
-        """,
-        report_id,
-        account_id,
-    )
-    return _workspace(row) if row is not None else None
+
+    def operation(connection: sqlite3.Connection) -> MaterialWorkspace | None:
+        row = fetch_one(connection,
+            """
+            select * from material_workspaces
+            where report_id = ?1 and account_id = ?2 and status = 'active'
+            """,
+            report_id,
+            account_id,
+        )
+        return _workspace(row) if row is not None else None
+
+    return await database.read(operation)
 
 
 async def get_source(
-    pool: asyncpg.Pool, *, account_id: UUID, workspace_id: UUID, source_id: UUID
+    database: SQLiteDatabase, *, account_id: UUID, workspace_id: UUID, source_id: UUID
 ) -> MaterialSource:
     """读取 Account 所有权范围内的单一来源。"""
-    row = await pool.fetchrow(
-        """
-        select * from material_sources
-        where id = $1 and workspace_id = $2 and account_id = $3
-        """,
-        source_id,
-        workspace_id,
-        account_id,
-    )
-    if row is None:
-        raise MaterialOwnershipError(str(source_id))
-    return _source(row)
+
+    def operation(connection: sqlite3.Connection) -> MaterialSource:
+        row = fetch_one(connection,
+            """
+            select * from material_sources
+            where id = ?1 and workspace_id = ?2 and account_id = ?3
+            """,
+            source_id,
+            workspace_id,
+            account_id,
+        )
+        if row is None:
+            raise MaterialOwnershipError(str(source_id))
+        return _source(row)
+
+    return await database.read(operation)
 
 
 async def append_event(
-    pool: asyncpg.Pool,
+    database: SQLiteDatabase,
     *,
     workspace_id: UUID,
     actor: Literal["user", "system", "agent"],
@@ -1039,15 +1098,19 @@ async def append_event(
     source_id: UUID | None = None,
 ) -> int:
     """追加审计事件；本模块不提供 update/delete 事件接口。"""
-    return await pool.fetchval(
-        """
-        insert into material_events (workspace_id, source_id, actor, event_type, payload)
-        values ($1, $2, $3, $4, $5)
-        returning id
-        """,
-        workspace_id,
-        source_id,
-        actor,
-        event_type,
-        payload or {},
-    )
+
+    def operation(connection: sqlite3.Connection) -> int:
+        return fetch_value(connection,
+            """
+            insert into material_events (workspace_id, source_id, actor, event_type, payload)
+            values (?1, ?2, ?3, ?4, ?5)
+            returning id
+            """,
+            workspace_id,
+            source_id,
+            actor,
+            event_type,
+            payload or {},
+        )
+
+    return await database.write(operation)

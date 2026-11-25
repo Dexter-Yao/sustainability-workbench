@@ -17,7 +17,7 @@ from __future__ import annotations
 import pytest
 from fastapi.testclient import TestClient
 
-from sustainability_desk.api.app import app
+from sqlite_test_support import app
 from sustainability_desk.llm.model_registry import REGISTRY, JUDGE_MODEL_IDS
 
 ENDPOINT = "/api/reports/generation-models"

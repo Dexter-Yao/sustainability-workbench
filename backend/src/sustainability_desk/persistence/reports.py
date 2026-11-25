@@ -1,22 +1,38 @@
-# ABOUTME: 报告与状态快照的数据访问——所有 SQL 以 account_id 限定，service role 也必须通过应用层所有权断言。
-# ABOUTME: 状态写入走 state_seq 乐观锁；建报在 Account 行锁内断言活跃报告上限并写入初始审计事件。
-# ABOUTME(en): Data access for reports and state snapshots — every SQL is scoped by account_id, and even the
-# ABOUTME(en): service role passes application-level ownership assertions. State writes use a state_seq lock.
+# ABOUTME(en): Owns SQLite report metadata, current V4 state and ordinary report audit events.
+# ABOUTME(en): User saves and worker completions share one compare-and-set operation.
 from __future__ import annotations
 
+import json
+import sqlite3
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import UTC, datetime
+from functools import partial
 from typing import Any, Literal
-from uuid import UUID
+from uuid import UUID, uuid4
 
-import asyncpg
-
-from sustainability_desk.accounts.report_execution_scope import execution_scope_kind_for_profile
+from sustainability_desk.accounts.report_execution_scope import (
+    execution_scope_kind_for_profile,
+)
+from sustainability_desk.accounts.service import (
+    CapabilityDeniedError,
+    active_report_slot_limit,
+)
+from sustainability_desk.contract.report_profiles import (
+    ReportType,
+    require_report_profile,
+)
 from sustainability_desk.contract.stored_report_state import (
     SERVER_OWNED_STATE_FIELDS,
     StoredReportMetaV4,
     StoredReportStateV4,
 )
+from sustainability_desk.persistence.sqlite_accounts import (
+    get_account_context_for_account,
+)
+from sustainability_desk.persistence.sqlite_db import SQLiteDatabase, fetch_all, utc_timestamp
+from sustainability_desk.persistence.sqlite_worker_queue import supersede_worker_run
+
 
 @dataclass(frozen=True)
 class ReportSummary:
@@ -91,320 +107,6 @@ class ActiveReportLimitError(Exception):
         self.scope = scope
 
 
-def _stored_state_dict(state: dict[str, Any]) -> dict[str, Any]:
-    """在数据库读写边界解析并归一化 V4 状态。"""
-
-    return StoredReportStateV4.model_validate(state).model_dump(
-        by_alias=True,
-        mode="json",
-    )
-
-
-def _initial_state_dict(
-    report_type: str,
-    state: dict[str, Any],
-) -> dict[str, Any]:
-    """按 Report Profile 严格解析创建时状态。"""
-
-    if report_type == "lightweight":
-        return _stored_state_dict(state)
-    raise ValueError(f"未知报告类型：{report_type}")
-
-
-def _summary(row: asyncpg.Record) -> ReportSummary:
-    data = dict(row)
-    company = data.get("company_registered_name")
-    return ReportSummary(
-        id=row["id"],
-        title=row["title"],
-        report_type=row["report_type"],
-        report_profile_id=row["report_profile_id"],
-        data_classification=row["data_classification"],
-        created_under_profile_id=row["created_under_profile_id"],
-        contract_version=row["contract_version"],
-        status=row["status"],
-        created_at=row["created_at"].isoformat(),
-        updated_at=row["updated_at"].isoformat(),
-        company_registered_name=str(company).strip() or None if company is not None else None,
-    )
-
-
-async def assert_report_owner(pool: asyncpg.Pool, account_id: UUID, report_id: UUID) -> None:
-    owned = await pool.fetchval(
-        "select 1 from reports where id = $1 and account_id = $2 and status = 'active'",
-        report_id, account_id,
-    )
-    if owned is None:
-        raise ReportNotFoundError(str(report_id))
-
-
-async def list_reports(pool: asyncpg.Pool, account_id: UUID) -> list[ReportSummary]:
-    rows = await pool.fetch(
-        """
-        select r.id, r.title, r.report_type, r.report_profile_id, r.data_classification,
-               r.created_under_profile_id, r.contract_version, r.status, r.created_at, r.updated_at,
-               rs.state -> 'fields' ->> 'company_registered_name' as company_registered_name
-        from reports r
-        left join report_states rs on rs.report_id = r.id
-        where r.account_id = $1
-        order by (r.status = 'active') desc, r.updated_at desc
-        """,
-        account_id,
-    )
-    return [_summary(r) for r in rows]
-
-
-async def get_report_summary(
-    pool: asyncpg.Pool, account_id: UUID, report_id: UUID
-) -> ReportSummary:
-    """读取一份活动报告的产品元数据；生成与导出据此保留显式 trial 升级边界。"""
-    row = await pool.fetchrow(
-        """
-        select id, title, report_type, report_profile_id, data_classification, created_under_profile_id,
-               contract_version, status, created_at, updated_at
-        from reports where id = $1 and account_id = $2 and status = 'active'
-        """,
-        report_id,
-        account_id,
-    )
-    if row is None:
-        raise ReportNotFoundError(str(report_id))
-    return _summary(row)
-
-
-async def create_report(
-    pool: asyncpg.Pool,
-    account_id: UUID,
-    title: str,
-    report_type: str,
-    report_profile_id: str,
-    data_classification: Literal["synthetic", "customer"],
-    contract_version: str,
-    initial_state: dict[str, Any],
-    active_scope_limit: int,
-    profile_id: str,
-) -> ReportSummary:
-    stored_state = _initial_state_dict(report_type, initial_state)
-    async with pool.acquire() as conn, conn.transaction():
-        exists = await conn.fetchval("select 1 from accounts where id = $1 for update", account_id)
-        if exists is None:
-            raise ReportNotFoundError(str(account_id))
-        active_profiles = await conn.fetch(
-            "select created_under_profile_id from reports where account_id = $1 and status = 'active'",
-            account_id,
-        )
-        creation_scope = execution_scope_kind_for_profile(profile_id)
-        active_count = sum(
-            execution_scope_kind_for_profile(row["created_under_profile_id"])
-            == creation_scope
-            for row in active_profiles
-        )
-        if active_count >= active_scope_limit:
-            raise ActiveReportLimitError(
-                str(account_id), limit=active_scope_limit, scope=creation_scope
-            )
-        row = await conn.fetchrow(
-            """
-            insert into reports (
-              account_id, title, report_type, report_profile_id, data_classification,
-              created_under_profile_id, contract_version
-            ) values ($1, $2, $3, $4, $5, $6, $7)
-            returning id, title, report_type, report_profile_id, data_classification, created_under_profile_id,
-                      contract_version, status, created_at, updated_at
-            """,
-            account_id, title, report_type, report_profile_id, data_classification, profile_id, contract_version,
-        )
-        await conn.execute(
-            "insert into report_states (report_id, state) values ($1, $2)",
-            row["id"], stored_state,
-        )
-        await conn.execute("update accounts set last_active_at = now() where id = $1", account_id)
-        await conn.execute(
-            """
-            insert into report_events (report_id, actor, event_type, payload)
-            values ($1, 'user', 'report_created', $2)
-            """,
-            row["id"],
-            {"contractVersion": contract_version, "profileId": profile_id,
-             "reportType": report_type, "reportProfileId": report_profile_id,
-             "dataClassification": data_classification},
-        )
-    return _summary(row)
-
-
-async def archive_report(
-    pool: asyncpg.Pool, account_id: UUID, report_id: UUID
-) -> tuple[str, ...]:
-    """删除报告并交出该报告上传文件的对象路径，供调用方清除存储。
-
-    报告行本身保留为 archived：它只占极小空间，而 report_events 的生成、导出与删除
-    记录经 `report_id` 外键 CASCADE 绑在它上面，硬删会一并抹掉合规所需的审计留痕
-    （legal-compliance.md：报告审计按提供服务、合同和争议处理所需期限保存）。
-    真正需要回收的是用户上传的文件——它们既占存储又含用户原始资料，因此这里返回
-    对象路径，由调用方在存储侧真删；不返回则文件会随报告一起被无限期留存。
-    """
-    async with pool.acquire() as conn, conn.transaction():
-        result = await conn.execute(
-            "update reports set status = 'archived', updated_at = now() where id = $1 and account_id = $2 and status = 'active'",
-            report_id, account_id,
-        )
-        if result != "UPDATE 1":
-            raise ReportNotFoundError(str(report_id))
-        purgeable = await conn.fetch(
-            """
-            select s.object_path
-            from material_sources s
-            join material_workspaces w on w.id = s.workspace_id
-            where w.report_id = $1 and w.account_id = $2 and s.object_path <> ''
-            """,
-            report_id,
-            account_id,
-        )
-        await conn.execute(
-            "insert into report_events (report_id, actor, event_type) values ($1, 'user', 'report_archived')",
-            report_id,
-        )
-    return tuple(row["object_path"] for row in purgeable)
-
-
-async def get_state(
-    pool: asyncpg.Pool | asyncpg.Connection,
-    account_id: UUID,
-    report_id: UUID,
-) -> ReportState:
-    row = await pool.fetchrow(
-        """
-        select s.report_id, s.state, s.state_seq, r.contract_version
-        from report_states s join reports r on r.id = s.report_id
-        where s.report_id = $1 and r.account_id = $2 and r.status = 'active'
-        """,
-        report_id, account_id,
-    )
-    if row is None:
-        raise ReportNotFoundError(str(report_id))
-    return ReportState(
-        report_id=row["report_id"], state=_stored_state_dict(row["state"]),
-        state_seq=row["state_seq"], contract_version=row["contract_version"],
-    )
-
-
-async def lock_lightweight_v4_state(
-    conn: asyncpg.Connection,
-    account_id: UUID,
-    report_id: UUID,
-    expected_state_seq: int,
-) -> LockedLightweightReportState:
-    """锁定权威状态行并校验 Account、Profile、V4 与调用方序号。"""
-
-    row = await conn.fetchrow(
-        """
-        select s.report_id, s.state, s.state_seq, r.title, r.report_type,
-               r.report_profile_id, r.contract_version
-        from report_states s
-        join reports r on r.id = s.report_id
-        where s.report_id = $1 and r.account_id = $2 and r.status = 'active'
-        for update of s
-        """,
-        report_id,
-        account_id,
-    )
-    if row is None:
-        raise ReportNotFoundError(str(report_id))
-    if row["report_type"] != "lightweight":
-        raise ReportProfileMismatchError(str(report_id))
-    try:
-        state = StoredReportStateV4.model_validate(row["state"])
-    except ValueError as error:
-        raise ReportProfileMismatchError(str(report_id)) from error
-    locked = LockedLightweightReportState(
-        report_id=row["report_id"],
-        title=row["title"],
-        report_profile_id=row["report_profile_id"],
-        state=state,
-        state_seq=int(row["state_seq"]),
-        contract_version=row["contract_version"],
-    )
-    if locked.state_seq != expected_state_seq:
-        raise StateConflictError(str(report_id), current=locked)
-    return locked
-
-
-async def get_lightweight_v4_snapshot(
-    pool: asyncpg.Pool,
-    account_id: UUID,
-    report_id: UUID,
-) -> LockedLightweightReportState:
-    """读取 report-bound 结构化输入所需的同一份权威状态与报告元数据。"""
-
-    row = await pool.fetchrow(
-        """
-        select s.report_id, s.state, s.state_seq, r.title, r.report_type,
-               r.report_profile_id, r.contract_version
-        from report_states s
-        join reports r on r.id = s.report_id
-        where s.report_id = $1 and r.account_id = $2 and r.status = 'active'
-        """,
-        report_id,
-        account_id,
-    )
-    if row is None:
-        raise ReportNotFoundError(str(report_id))
-    if row["report_type"] != "lightweight":
-        raise ReportProfileMismatchError(str(report_id))
-    try:
-        state = StoredReportStateV4.model_validate(row["state"])
-    except ValueError as error:
-        raise ReportProfileMismatchError(str(report_id)) from error
-    return LockedLightweightReportState(
-        report_id=row["report_id"],
-        title=row["title"],
-        report_profile_id=row["report_profile_id"],
-        state=state,
-        state_seq=int(row["state_seq"]),
-        contract_version=row["contract_version"],
-    )
-
-
-async def save_locked_lightweight_v4_state(
-    conn: asyncpg.Connection,
-    *,
-    account_id: UUID,
-    locked: LockedLightweightReportState,
-    state: StoredReportStateV4,
-    event_type: str,
-    event_payload: dict[str, Any],
-) -> int:
-    """在既有行锁事务内 CAS 写入 V4、失效下游并追加不含用户原值的审计事件。"""
-
-    new_seq = await conn.fetchval(
-        """
-        update report_states
-        set state = $1, state_seq = state_seq + 1, updated_at = now()
-        where report_id = $2 and state_seq = $3
-        returning state_seq
-        """,
-        state.model_dump(by_alias=True, mode="json"),
-        locked.report_id,
-        locked.state_seq,
-    )
-    if new_seq is None:
-        raise StateConflictError(str(locked.report_id))
-    await conn.execute(
-        "update reports set updated_at = now() where id = $1",
-        locked.report_id,
-    )
-    await conn.execute(
-        """
-        insert into report_events (report_id, actor, event_type, payload)
-        values ($1, 'user', $2, $3)
-        """,
-        locked.report_id,
-        event_type,
-        {**event_payload, "stateSeq": int(new_seq)},
-    )
-    return int(new_seq)
-
-
 def _preserve_server_owned(
     requested: StoredReportStateV4,
     locked: StoredReportStateV4,
@@ -456,8 +158,314 @@ def prepare_state_write(
     return next_state
 
 
+def initialize_reports(connection: sqlite3.Connection) -> None:
+    """Create the report tables after accounts inside the caller's schema transaction."""
+    connection.execute(
+        """
+        CREATE TABLE IF NOT EXISTS reports (
+            id TEXT PRIMARY KEY,
+            account_id TEXT NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
+            title TEXT NOT NULL,
+            report_type TEXT NOT NULL CHECK (report_type = 'lightweight'),
+            report_profile_id TEXT NOT NULL,
+            data_classification TEXT NOT NULL CHECK (data_classification IN ('customer', 'synthetic')),
+            created_under_profile_id TEXT NOT NULL,
+            contract_version TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'archived')),
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            UNIQUE (id, account_id)
+        ) STRICT
+        """
+    )
+    connection.execute(
+        "CREATE INDEX IF NOT EXISTS reports_account_idx ON reports (account_id, status)"
+    )
+    connection.execute(
+        """
+        CREATE TABLE IF NOT EXISTS report_states (
+            report_id TEXT PRIMARY KEY REFERENCES reports (id) ON DELETE CASCADE,
+            state TEXT NOT NULL CHECK (json_type(state) = 'object'),
+            state_seq INTEGER NOT NULL DEFAULT 1 CHECK (state_seq >= 1),
+            updated_at TEXT NOT NULL
+        ) STRICT
+        """
+    )
+    connection.execute(
+        """
+        CREATE TABLE IF NOT EXISTS report_events (
+            id INTEGER PRIMARY KEY,
+            report_id TEXT NOT NULL REFERENCES reports (id) ON DELETE CASCADE,
+            actor TEXT NOT NULL CHECK (actor IN ('user', 'system', 'llm')),
+            event_type TEXT NOT NULL,
+            payload TEXT NOT NULL DEFAULT '{}' CHECK (json_type(payload) = 'object'),
+            created_at TEXT NOT NULL
+        ) STRICT
+        """
+    )
+    connection.execute(
+        "CREATE INDEX IF NOT EXISTS report_events_report_idx ON report_events (report_id, id)"
+    )
+
+
+def _timestamp() -> str:
+    return utc_timestamp(datetime.now(UTC))
+
+
+def _state_json(state: StoredReportStateV4) -> str:
+    return json.dumps(
+        state.model_dump(mode="json", by_alias=True),
+        ensure_ascii=False,
+        allow_nan=False,
+    )
+
+
+def _require_report_edit(connection: sqlite3.Connection, account_id: UUID) -> None:
+    context = get_account_context_for_account(connection, account_id)
+    if not context.can_edit_existing:
+        raise CapabilityDeniedError("Account 当前不能编辑报告")
+
+
+def _summary(row: sqlite3.Row) -> ReportSummary:
+    company = row["company_name"] if "company_name" in row.keys() else None
+    return ReportSummary(
+        id=UUID(row["id"]),
+        title=row["title"],
+        report_type=row["report_type"],
+        report_profile_id=row["report_profile_id"],
+        data_classification=row["data_classification"],
+        created_under_profile_id=row["created_under_profile_id"],
+        contract_version=row["contract_version"],
+        status=row["status"],
+        created_at=row["created_at"],
+        updated_at=row["updated_at"],
+        company_registered_name=str(company).strip() or None
+        if company is not None
+        else None,
+    )
+
+
+def append_report_event(
+    connection: sqlite3.Connection,
+    report_id: UUID,
+    *,
+    actor: Literal["user", "system", "llm"],
+    event_type: str,
+    payload: dict[str, Any] | None = None,
+) -> None:
+    """Append audit metadata in the caller's transaction after it checks authorization."""
+    if not connection.in_transaction:
+        raise RuntimeError("A report event requires an active write transaction")
+    connection.execute(
+        "INSERT INTO report_events (report_id, actor, event_type, payload, created_at) VALUES (?, ?, ?, ?, ?)",
+        (
+            str(report_id),
+            actor,
+            event_type,
+            json.dumps(payload or {}, ensure_ascii=False, allow_nan=False),
+            _timestamp(),
+        ),
+    )
+
+
+async def create_report(
+    database: SQLiteDatabase,
+    account_id: UUID,
+    *,
+    title: str,
+    report_type: ReportType,
+    report_profile_id: str,
+    data_classification: Literal["synthetic", "customer"],
+    contract_version: str,
+    initial_state: StoredReportStateV4,
+) -> ReportSummary:
+    """Create an authorized report, its initial V4 state and its audit event atomically."""
+    if require_report_profile(report_profile_id).report_type != report_type:
+        raise ReportProfileMismatchError(report_profile_id)
+    serialized = _state_json(initial_state)
+    report_id = uuid4()
+
+    def write(connection: sqlite3.Connection) -> ReportSummary:
+        context = get_account_context_for_account(connection, account_id)
+        if not context.active:
+            raise CapabilityDeniedError("当前账户不能创建该类型报告")
+        scope = execution_scope_kind_for_profile(context.profile_id)
+        limit = active_report_slot_limit(
+            context, created_under_profile_id=context.profile_id
+        )
+        active = connection.execute(
+            "SELECT created_under_profile_id FROM reports WHERE account_id = ? AND status = 'active'",
+            (str(account_id),),
+        )
+        if (
+            sum(execution_scope_kind_for_profile(item[0]) == scope for item in active)
+            >= limit
+        ):
+            raise ActiveReportLimitError(str(account_id), limit=limit, scope=scope)
+
+        now = _timestamp()
+        row = connection.execute(
+            """
+            INSERT INTO reports (
+                id, account_id, title, report_type, report_profile_id, data_classification,
+                created_under_profile_id, contract_version, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            RETURNING *
+            """,
+            (
+                str(report_id),
+                str(account_id),
+                title,
+                report_type,
+                report_profile_id,
+                data_classification,
+                context.profile_id,
+                contract_version,
+                now,
+                now,
+            ),
+        ).fetchone()
+        connection.execute(
+            "INSERT INTO report_states (report_id, state, updated_at) VALUES (?, ?, ?)",
+            (str(report_id), serialized, now),
+        )
+        connection.execute(
+            "UPDATE accounts SET last_active_at = ? WHERE id = ?",
+            (now, str(account_id)),
+        )
+        append_report_event(
+            connection,
+            report_id,
+            actor="user",
+            event_type="report_created",
+            payload={
+                "contractVersion": contract_version,
+                "profileId": context.profile_id,
+                "reportType": report_type,
+                "reportProfileId": report_profile_id,
+                "dataClassification": data_classification,
+            },
+        )
+        return _summary(row)
+
+    return await database.write(write)
+
+
+async def list_reports(
+    database: SQLiteDatabase, account_id: UUID
+) -> list[ReportSummary]:
+    """List account-owned reports, with active reports first and the company name projected from V4."""
+
+    def read(connection: sqlite3.Connection) -> list[ReportSummary]:
+        get_account_context_for_account(connection, account_id)
+        rows = connection.execute(
+            """
+            SELECT r.*, rs.state ->> '$.fields.company_registered_name' AS company_name
+            FROM reports r LEFT JOIN report_states rs ON rs.report_id = r.id
+            WHERE r.account_id = ?
+            ORDER BY (r.status = 'active') DESC, r.updated_at DESC, r.id
+            """,
+            (str(account_id),),
+        )
+        return [_summary(row) for row in rows]
+
+    return await database.read(read)
+
+
+def read_report_summary(
+    connection: sqlite3.Connection, account_id: UUID, report_id: UUID
+) -> ReportSummary:
+    """Read metadata for an active report owned by the account."""
+    get_account_context_for_account(connection, account_id)
+    row = connection.execute(
+        """SELECT r.*, rs.state ->> '$.fields.company_registered_name' AS company_name
+           FROM reports r JOIN report_states rs ON rs.report_id = r.id
+           WHERE r.id = ? AND r.account_id = ? AND r.status = 'active'""",
+        (str(report_id), str(account_id)),
+    ).fetchone()
+    if row is None:
+        raise ReportNotFoundError(str(report_id))
+    return _summary(row)
+
+
+def read_lightweight_v4_state(
+    connection: sqlite3.Connection, account_id: UUID, report_id: UUID
+) -> LockedLightweightReportState:
+    """Read the authorized V4 snapshot, which stays current within a reserved writer transaction."""
+    get_account_context_for_account(connection, account_id)
+    row = connection.execute(
+        """
+        SELECT s.state, s.state_seq, r.title, r.report_type, r.report_profile_id, r.contract_version
+        FROM report_states s JOIN reports r ON r.id = s.report_id
+        WHERE s.report_id = ? AND r.account_id = ? AND r.status = 'active'
+        """,
+        (str(report_id), str(account_id)),
+    ).fetchone()
+    if row is None:
+        raise ReportNotFoundError(str(report_id))
+    if row["report_type"] != "lightweight":
+        raise ReportProfileMismatchError(str(report_id))
+    try:
+        state = StoredReportStateV4.model_validate_json(row["state"])
+    except ValueError as error:
+        raise ReportProfileMismatchError(str(report_id)) from error
+    return LockedLightweightReportState(
+        report_id=report_id,
+        title=row["title"],
+        report_profile_id=row["report_profile_id"],
+        state=state,
+        state_seq=row["state_seq"],
+        contract_version=row["contract_version"],
+    )
+
+
+async def get_state(
+    database: SQLiteDatabase, account_id: UUID, report_id: UUID
+) -> ReportState:
+    """Project the authorized stored state in the existing report response shape."""
+    current = await database.read(
+        partial(read_lightweight_v4_state, account_id=account_id, report_id=report_id)
+    )
+    return ReportState(
+        report_id=current.report_id,
+        state=current.state.model_dump(mode="json", by_alias=True),
+        state_seq=current.state_seq,
+        contract_version=current.contract_version,
+    )
+
+
+def compare_and_set_report_state(
+    connection: sqlite3.Connection,
+    report_id: UUID,
+    expected_state_seq: int,
+    state: StoredReportStateV4,
+) -> int | None:
+    """Write validated V4 at the expected sequence and return the new sequence, or None.
+
+    The caller must authorize the account and report, check any lease and append its own
+    event or revision in the same write transaction. This function never commits.
+    """
+    if not connection.in_transaction:
+        raise RuntimeError("A report state update requires an active write transaction")
+    now = _timestamp()
+    row = connection.execute(
+        """
+        UPDATE report_states SET state = ?, state_seq = state_seq + 1, updated_at = ?
+        WHERE report_id = ? AND state_seq = ?
+        RETURNING state_seq
+        """,
+        (_state_json(state), now, str(report_id), expected_state_seq),
+    ).fetchone()
+    if row is None:
+        return None
+    connection.execute(
+        "UPDATE reports SET updated_at = ? WHERE id = ?", (now, str(report_id))
+    )
+    return row[0]
+
+
 async def put_state(
-    pool: asyncpg.Pool,
+    database: SQLiteDatabase,
     account_id: UUID,
     report_id: UUID,
     state: dict[str, Any],
@@ -467,37 +475,129 @@ async def put_state(
     transform: Callable[[StoredReportStateV4], StoredReportStateV4] | None = None,
     writes: frozenset[str] = frozenset(),
 ) -> int:
-    """写入 V4 状态；`validate` 在锁内、权威字段覆盖之后作用于实际落库的状态。
+    """Save an owned report's V4 state and append its ordinary audit event atomically."""
+    requested = StoredReportStateV4.model_validate(state)
+    if unknown := writes - SERVER_OWNED_STATE_FIELDS:
+        raise ValueError(f"Unknown server-owned state fields: {sorted(unknown)}")
 
-    `transform` 是写入边界的服务端派生对齐（如评分收窄到当前适用范围）：同样在
-    锁内、权威覆盖之后执行——作用于请求体会被 `_preserve_server_owned` 静默丢弃
-    （否则入口收窄形同虚设，用户改科技伦理为「否」的合法
-    编辑会被锁内范围校验 403 死锁）。
-    `writes` 声明本次调用方有权改写哪些服务端拥有字段（见 `_preserve_server_owned`）。
-    默认空集即 generic 客户端通道语义：服务端事实只能原样往返。
-    """
-    requested_state = StoredReportStateV4.model_validate(state)
-    unknown = writes - SERVER_OWNED_STATE_FIELDS
-    if unknown:
-        raise ValueError(f"未登记为服务端拥有的字段不必声明写入：{sorted(unknown)}")
-    async with pool.acquire() as conn, conn.transaction():
-        locked = await lock_lightweight_v4_state(
-            conn,
-            account_id,
-            report_id,
-            base_seq,
-        )
-        # 范围校验必须作用于**实际落库的** next_state：服务端拥有字段刚被锁内权威值覆盖，
-        # 校验请求体会与落库对象不是同一份——既可能因一个反正会被丢弃的字段拒绝合法写入，
-        # 也可能放行锁内已有的越界事实。调用方传入校验器，在锁内、覆盖之后执行。
+    def write(connection: sqlite3.Connection) -> int:
+        _require_report_edit(connection, account_id)
+        current = read_lightweight_v4_state(connection, account_id, report_id)
+        if current.state_seq != base_seq:
+            raise StateConflictError(str(report_id), current=current)
         next_state = prepare_state_write(
-            requested_state, locked.state, validate=validate, transform=transform, writes=writes
+            requested,
+            current.state,
+            validate=validate,
+            transform=transform,
+            writes=writes,
         )
-        return await save_locked_lightweight_v4_state(
-            conn,
-            account_id=account_id,
-            locked=locked,
-            state=next_state,
+        new_seq = compare_and_set_report_state(
+            connection, report_id, base_seq, next_state
+        )
+        if new_seq is None:
+            raise StateConflictError(str(report_id))
+        append_report_event(
+            connection,
+            report_id,
+            actor="user",
             event_type="state_saved",
-            event_payload={},
+            payload={"stateSeq": new_seq},
         )
+        return new_seq
+
+    return await database.write(write)
+
+
+def mark_report_archived(
+    connection: sqlite3.Connection, account_id: UUID, report_id: UUID
+) -> None:
+    """Archive an authorized report and audit it in the caller's write transaction."""
+    if not connection.in_transaction:
+        raise RuntimeError("Report archival requires an active write transaction")
+    get_account_context_for_account(connection, account_id)
+    result = connection.execute(
+        """
+        UPDATE reports SET status = 'archived', updated_at = ?
+        WHERE id = ? AND account_id = ? AND status = 'active'
+        """,
+        (_timestamp(), str(report_id), str(account_id)),
+    )
+    if result.rowcount == 0:
+        raise ReportNotFoundError(str(report_id))
+    append_report_event(
+        connection, report_id, actor="user", event_type="report_archived"
+    )
+
+async def get_report_summary(database: SQLiteDatabase, account_id: UUID, report_id: UUID) -> ReportSummary:
+    """Read one active report within the supplied account."""
+    return await database.read(partial(read_report_summary, account_id=account_id, report_id=report_id))
+
+
+async def assert_report_owner(database: SQLiteDatabase, account_id: UUID, report_id: UUID) -> None:
+    """Reject identifiers that do not name an active report owned by this account."""
+    await get_report_summary(database, account_id, report_id)
+
+
+async def get_lightweight_v4_snapshot(
+    database: SQLiteDatabase, account_id: UUID, report_id: UUID
+) -> LockedLightweightReportState:
+    """Read the current authorized V4 state in one SQLite snapshot."""
+    return await database.read(partial(read_lightweight_v4_state, account_id=account_id, report_id=report_id))
+
+
+def lock_lightweight_v4_state(
+    connection: sqlite3.Connection, account_id: UUID, report_id: UUID, expected_state_seq: int
+) -> LockedLightweightReportState:
+    """Read and compare the state sequence after the caller has reserved the writer."""
+    _require_report_edit(connection, account_id)
+    current = read_lightweight_v4_state(connection, account_id, report_id)
+    if current.state_seq != expected_state_seq:
+        raise StateConflictError(str(report_id), current=current)
+    return current
+
+
+def save_locked_lightweight_v4_state(
+    connection: sqlite3.Connection,
+    *,
+    locked: LockedLightweightReportState,
+    state: StoredReportStateV4,
+    event_type: str,
+    event_payload: dict[str, Any],
+) -> int:
+    """Save the caller's checked state and its audit event in the current write."""
+    seq = compare_and_set_report_state(connection, locked.report_id, locked.state_seq, state)
+    if seq is None:
+        raise StateConflictError(str(locked.report_id), current=locked)
+    append_report_event(
+        connection, locked.report_id, actor="user", event_type=event_type,
+        payload={**event_payload, "stateSeq": seq},
+    )
+    return seq
+
+
+async def archive_report(database: SQLiteDatabase, account_id: UUID, report_id: UUID) -> tuple[str, ...]:
+    """Archive a report, invalidate its pending work and return paths of its private originals."""
+    def operation(connection: sqlite3.Connection) -> tuple[str, ...]:
+        mark_report_archived(connection, account_id, report_id)
+        connection.execute(
+            "UPDATE material_workspaces SET status = 'archived', updated_at = utc_now() WHERE report_id = ? AND account_id = ?",
+            (str(report_id), str(account_id)),
+        )
+        for run in fetch_all(
+            connection, "SELECT id FROM worker_runs WHERE report_id = ? AND status IN ('queued', 'running')",
+            report_id,
+        ):
+            supersede_worker_run(connection, UUID(run["id"]))
+        originals = fetch_all(
+            connection,
+            """
+            SELECT source.object_path FROM material_sources source
+            JOIN material_workspaces workspace ON workspace.id = source.workspace_id
+            WHERE workspace.report_id = ? AND workspace.account_id = ? AND source.object_path <> ''
+            """,
+            report_id, account_id,
+        )
+        return tuple(row["object_path"] for row in originals)
+
+    return await database.write(operation)
