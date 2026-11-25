@@ -439,6 +439,23 @@ def _preserve_server_owned(
     return requested.model_copy(update=top_updates)
 
 
+def prepare_state_write(
+    requested: StoredReportStateV4,
+    current: StoredReportStateV4,
+    *,
+    validate: Callable[[StoredReportStateV4], None] | None,
+    transform: Callable[[StoredReportStateV4], StoredReportStateV4] | None,
+    writes: frozenset[str],
+) -> StoredReportStateV4:
+    """Protect authoritative fields, then transform and validate the state to be written."""
+    next_state = _preserve_server_owned(requested, current, writes=writes)
+    if transform is not None:
+        next_state = transform(next_state)
+    if validate is not None:
+        validate(next_state)
+    return next_state
+
+
 async def put_state(
     pool: asyncpg.Pool,
     account_id: UUID,
@@ -470,16 +487,12 @@ async def put_state(
             report_id,
             base_seq,
         )
-        next_state = _preserve_server_owned(
-            requested_state, locked.state, writes=writes
-        )
-        if transform is not None:
-            next_state = transform(next_state)
         # 范围校验必须作用于**实际落库的** next_state：服务端拥有字段刚被锁内权威值覆盖，
         # 校验请求体会与落库对象不是同一份——既可能因一个反正会被丢弃的字段拒绝合法写入，
         # 也可能放行锁内已有的越界事实。调用方传入校验器，在锁内、覆盖之后执行。
-        if validate is not None:
-            validate(next_state)
+        next_state = prepare_state_write(
+            requested_state, locked.state, validate=validate, transform=transform, writes=writes
+        )
         return await save_locked_lightweight_v4_state(
             conn,
             account_id=account_id,

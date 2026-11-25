@@ -17,6 +17,14 @@
 
 表按职责分配。账户、权益、报告、当前状态和普通报告事件归账户/报告方向。资料工作区及其证据表、任务、运行修订与生成产物归队列/恢复方向。两组都以规范 UUID 文本保存共享标识，需比较的时间点使用固定微秒精度的 UTC 时间文本，状态和事件 JSON 在类型边界解析。主会话负责最终汇总初始化顺序与应用接线。启动授权使用同一持久化账户标识恢复工作区。无邮箱的本机账户可使用现有账户投影的空邮箱值，权限投影继续来自[账户合同](./account-system.md)。
 
+### 账户与报告候选的接线
+
+启动时在同一个 `SQLiteDatabase.write` 回调中先调用 `sqlite_accounts.initialize_accounts(connection)`，再调用 `sqlite_reports.initialize_reports(connection)`，最后初始化依赖报告的表。`reports` 提供 `(id, account_id)` 唯一键供资料与任务表做归属外键。初始化提交后，启动器调用 `await sqlite_accounts.ensure_local_owner(database)` 获取持久化 `AccountContext`。已有账户的 Grant 缺失、结束或指向未知档位时，照现有权益规则拒绝访问；账户投影的 `email` 为 `null`。[账户持久化](../backend/src/sustainability_desk/persistence/sqlite_accounts.py) · [报告持久化](../backend/src/sustainability_desk/persistence/sqlite_reports.py)
+
+队列在自己的 `SQLiteDatabase.write` 回调中校验账户权益、活跃报告归属和任务租约。可用 `sqlite_accounts.get_account_context_for_account(connection, account_id)` 和 `sqlite_reports.read_lightweight_v4_state(connection, account_id, report_id)` 读取同一事务的事实。随后调用 `sqlite_reports.compare_and_set_report_state(connection, report_id, expected_state_seq, state)`，其中 `state` 是已校验的 `StoredReportStateV4`。返回 `None` 代表报告状态行不存在或序号已变化。成功时回写报告更新时间，返回新序号；调用方用同一连接追加修订、自己的事件和任务终态，任何失败都由外层事务回滚。普通报告事件可用 `sqlite_reports.append_report_event` 写入，事件载荷仅传审计元数据。[队列写入原语](../backend/src/sustainability_desk/persistence/sqlite_reports.py)
+
+`sqlite_reports.archive_report` 在调用方写事务内将报告归档并记审计。正式删除入口接入时，同一事务还需从资料存储读取应清理的原件路径，交由现有入口在事务外清理。[现行报告归档](../backend/src/sustainability_desk/persistence/reports.py#L235) · [现行删除端点](../backend/src/sustainability_desk/api/reports_router.py#L210)
+
 ## 待审阅的正式接入
 
 现行工作台在各阶段保留可运行。下列公开接口改动先以隔离应用验证，合并前共同审阅。
