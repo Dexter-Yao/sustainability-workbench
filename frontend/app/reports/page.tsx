@@ -15,7 +15,7 @@ import { EmptyState } from "@/components/ui/EmptyState";
 import { LoadingState } from "@/components/ui/LoadingState";
 import { downloadUnifiedWorkbookBlankTemplate, importUnifiedWorkbook } from "@/lib/api";
 import { accountErrorMessage } from "@/lib/account-error-message";
-import { ApiError, isSessionExpired } from "@/lib/api-error";
+import { isSessionExpired } from "@/lib/api-error";
 import { useAuth } from "@/lib/auth-context";
 import { useAccount } from "@/lib/account-context";
 import { getIntakeSteps } from "@/lib/intake-steps";
@@ -309,15 +309,8 @@ export default function ReportListPage() {
         void signOut().then(() => router.replace("/login"));
         return;
       }
-      // 创建是「建报告」与「写入首个状态」两步：第一步成功而第二步失败时，服务端已
-      // 存在一份报告并占住名额，列表却仍是失败前的旧快照。不刷新就会让用户对着一个
-      // 看不见的报告反复点新建、反复 403，且没有任何东西可删。
       await refresh();
-      setError(
-        cause instanceof ApiError && cause.code === "active_report_limit_reached"
-          ? t.reportList.errorActiveLimit
-          : accountErrorMessage(cause, t.reportList.errorCreate),
-      );
+      setError(accountErrorMessage(cause, t.reportList.errorCreate));
     }
   }
 
@@ -399,14 +392,11 @@ export default function ReportListPage() {
   }
 
   const activeReports = reports?.filter((report) => report.status === "active") ?? [];
-  const activeLimit = account?.capabilities.active_report_limit ?? null;
   // 「能否新建」在空列表态与有数据态是同一个判定，由同一处派生（见该模块注释）。
   const createAvailability = reportCreateAvailability(
     {
       creating,
       accountLoading,
-      activeReportCount: activeReports.length,
-      activeReportLimit: activeLimit,
       canCreateReport: account?.capabilities.can_create_report,
     },
     t,
@@ -486,9 +476,7 @@ export default function ReportListPage() {
               {t.shell.allReports}
             </h1>
             <span style={{ fontSize: "var(--text-supporting-size)", color: "var(--muted-foreground)" }}>
-              {activeLimit !== null
-                ? interpolate(t.reportList.pageSubtitleWithLimit, { count: activeReports.length, limit: activeLimit })
-                : interpolate(t.reportList.pageSubtitleCount, { count: activeReports.length })}
+              {interpolate(t.reportList.pageSubtitleCount, { count: activeReports.length })}
             </span>
             <span style={{ marginLeft: "auto", display: "inline-flex", alignItems: "center", gap: 10 }}>
               <Button

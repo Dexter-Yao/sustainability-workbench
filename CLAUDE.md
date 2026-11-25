@@ -25,7 +25,7 @@
 | `docs/schema-contract.md` | 数据契约：SSOT 路径、核心对象、议题合同、定量数据表、显隐与持久化边界 |
 | `docs/context-engineering.md` | 生成上下文工程：模型可见边界、装配流程、Prompt 分支、控制流与观测合同 |
 | `docs/topic-construction-guide.md` | 逐议题构建规程与验收门 |
-| `docs/account-system.md` | 账户、认证身份、权益 Grant 与报告范围 |
+| `docs/account-system.md` | 账户、报告访问、生成批次与本机排障 |
 | `docs/handbook/` | 用户手册：ESG 通识、术语、议题总表（不含逐页操作步骤） |
 | `design.md` | 视觉、交互与页面语义 |
 
@@ -34,8 +34,7 @@
 
 ## 当前形态
 
-- **本机单用户**：一个权益档 `local_single_user@1`，无注册、无云端、无付费分级。
-  启动器首次打开数据目录时建立账户，运行中沿用本机授权与 SQLite（见 `SETUP.md`）。
+- **本机单用户**：启动器首次打开数据目录时建立账户，后续启动沿用本机授权与 SQLite（见 `SETUP.md`）。
 - **生成模型**可换：默认走 Azure OpenAI，也可用任何 OpenAI 兼容服务
   （`backend/.env.example` 的 `OPENAI_COMPAT_*`）。注册表见 `llm/model_registry.py`，
   密钥只以环境变量名登记，绝不写值。
@@ -117,7 +116,7 @@
 ## 调查与建模纪律
 
 - **报告实际产出了什么内容，先查 trace，不在代码里推演。** 合同只说明可能性，trace 才是当次事实；
-  二者不一致时以 trace 为准。轨迹在观测根 `ai-observability/<日期>/{run_id}.jsonl`（阶段事实同名
+  二者不一致时以 trace 为准。轨迹默认在数据目录的 `observability/<日期>/{run_id}.jsonl`（阶段事实同名
   `.stages.jsonl`）。**运行为何停在某一步，先读该次 stages 轨迹的阶段状态与属性。**
 - **查库前先读 schema，不凭印象写表名与列名。** 臆测表名最伤：轮询里查询异常退出会被当成
   「尚未结束」——**静默失败会伪装成运行中**，监控脚本必须能区分「条件未满足」与「查询本身出错」。

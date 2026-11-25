@@ -719,7 +719,7 @@ async def test_conflict_is_top_level_wire_json_and_openapi_declared(
     async def fake_account_context(*_args, **_kwargs):
         return SimpleNamespace(
             account_id=UUID("00000000-0000-0000-0000-000000000002"),
-            capabilities=lambda: {"can_edit_existing": True},
+            active=True,
         )
 
     async def conflict(*_args, **_kwargs):
@@ -730,7 +730,6 @@ async def test_conflict_is_top_level_wire_json_and_openapi_declared(
 
     async def fake_summary(*_args, **_kwargs):
         return SimpleNamespace(report_profile_id=SSE_REPORT_PROFILE_ID, 
-            created_under_profile_id="local_single_user@1",
         )
 
     monkeypatch.setattr(
@@ -781,7 +780,7 @@ async def test_contract_upgrade_is_top_level_for_get_and_put_and_openapi_is_type
     async def fake_account_context(*_args, **_kwargs):
         return SimpleNamespace(
             account_id=UUID("00000000-0000-0000-0000-000000000002"),
-            capabilities=lambda: {"can_edit_existing": True},
+            active=True,
         )
 
     async def contract_upgrade_required(*_args, **_kwargs):
@@ -792,7 +791,6 @@ async def test_contract_upgrade_is_top_level_for_get_and_put_and_openapi_is_type
 
     async def fake_summary(*_args, **_kwargs):
         return SimpleNamespace(report_profile_id=SSE_REPORT_PROFILE_ID, 
-            created_under_profile_id="local_single_user@1",
         )
 
     monkeypatch.setattr(

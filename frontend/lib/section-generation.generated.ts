@@ -22,7 +22,6 @@ export interface SectionGenerationResponse {
   input_fingerprint: string;
   freshness: "fresh";
   company_business_summary: string | null;
-  allowance: SectionRewriteAllowance;
 }
 /**
  * 从 Report 正文状态投影的一项段落结果。
@@ -208,13 +207,4 @@ export interface SectionDisplayTitle {
   text: string;
   origin: "generated" | "user";
   inputFingerprint: string;
-}
-/**
- * 整节生成完成后的服务端权威重写额度。
- */
-export interface SectionRewriteAllowance {
-  quota: number;
-  used: number;
-  reserved: number;
-  remaining: number;
 }

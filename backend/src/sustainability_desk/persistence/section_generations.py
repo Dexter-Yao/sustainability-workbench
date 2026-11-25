@@ -1,6 +1,6 @@
 # ABOUTME: 整节生成用量账本与原子页面写回——预留批次、完整成功计数、失败释放、state_seq 冲突不污染报告。
 # ABOUTME: Report 是正文 SSOT；批次表只保存幂等、状态与块清单，不复制模型正文。
-# ABOUTME(en): Whole-section generation quota ledger and atomic write-back — reserved batches, success counting,
+# ABOUTME(en): Whole-section generation ledger and atomic write-back with leased batches,
 # ABOUTME(en): failure release. Report is the prose SSOT; the batch table keeps idempotency, status, block lists.
 from __future__ import annotations
 
@@ -107,10 +107,6 @@ class GenerationIdempotencyConflictError(GenerationBatchError):
     """幂等键已用于其他报告、页面或失败请求。"""
 
 
-class GenerationQuotaExceededError(GenerationBatchError):
-    """完整成功的重写次数与当前预留已达到权益上限。"""
-
-
 class GenerationStateConflictError(GenerationBatchError):
     """客户端基于的状态快照已过期。"""
 
@@ -132,17 +128,6 @@ class GenerationBatch:
     base_state_seq: int
     input_fingerprint: str
     replayed: bool = False
-
-
-@dataclass(frozen=True)
-class RewriteAllowance:
-    quota: int
-    used: int
-    reserved: int
-
-    @property
-    def remaining(self) -> int:
-        return max(0, self.quota - self.used - self.reserved)
 
 
 def _batch(row: sqlite3.Row, *, replayed: bool = False) -> GenerationBatch:
@@ -213,10 +198,9 @@ async def reserve_batch(
     expected_block_ids: tuple[str, ...],
     idempotency_key: UUID,
     base_state_seq: int,
-    regeneration_quota: int,
     input_fingerprint: str,
 ) -> GenerationBatch:
-    """事务内预留整节批次；过期租约先失败化，成功重写和活动预留共同占用额度。"""
+    """Reserve one batch per section and settle expired attempts before retrying."""
 
     def operation(connection: sqlite3.Connection) -> GenerationBatch:
         reports_dal.read_report_summary(connection, account_id, report_id)
@@ -277,19 +261,6 @@ async def reserve_batch(
             section_key,
         )
         mode = "regeneration" if has_initial is not None else "initial"
-        if mode == "regeneration":
-            used = fetch_value(connection,
-                """
-                select count(*) from section_regeneration_batches
-                where report_id = ?1 and section_key = ?2
-                  and mode = 'regeneration' and status = 'succeeded'
-                """,
-                report_id,
-                section_key,
-            )
-            if used >= regeneration_quota:
-                raise GenerationQuotaExceededError(section_key)
-
         row = fetch_one(connection,
             """
             insert into section_regeneration_batches
@@ -533,34 +504,6 @@ async def complete_batch(
     if isinstance(result, GenerationBatchError):
         raise result
     return result
-
-
-async def rewrite_allowance(
-    database: SQLiteDatabase,
-    *,
-    report_id: UUID,
-    section_key: str,
-    quota: int,
-) -> RewriteAllowance:
-    """只从成功重写与未过期预留派生额度；initial 与 failed 永不计入。"""
-
-    def operation(connection: sqlite3.Connection) -> RewriteAllowance:
-        row = fetch_one(connection,
-            """
-            select
-              count(*) filter (where mode = 'regeneration' and status = 'succeeded') as used,
-              count(*) filter (
-                where mode = 'regeneration' and status = 'started' and lease_expires_at > utc_now()
-              ) as reserved
-            from section_regeneration_batches
-            where report_id = ?1 and section_key = ?2
-            """,
-            report_id,
-            section_key,
-        )
-        return RewriteAllowance(quota=quota, used=row["used"], reserved=row["reserved"])
-
-    return await database.read(operation)
 
 
 async def latest_successful_input_fingerprint(

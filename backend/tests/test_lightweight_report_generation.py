@@ -24,7 +24,7 @@ from sustainability_desk.material.intake.models import (
 from sustainability_desk.material.mapping.decisions import BlockMaterialDecision, ValidatedMappingResult
 from sustainability_desk.material.mapping.snapshot import FrozenMappingPlan, MappingPlanScope
 from sustainability_desk.contract.report_generation import delivery_docx_filename
-from sustainability_desk.accounts.report_execution_scope import execution_scope_for_profile
+from sustainability_desk.accounts.report_execution_scope import execution_scope_for_package
 from sustainability_desk.persistence import material_intake as material_dal
 import sustainability_desk.material.agent_pipeline as material_agent_pipeline_service
 import sustainability_desk.lightweight_report_generation as generation_service
@@ -118,8 +118,8 @@ def test_delivery_filename_variants_resolve_from_execution_scope_package() -> No
     }
     for package_id, (word, review) in expected.items():
         package = load_knowledge_package(package_id)
-        scope = execution_scope_for_profile(
-            "local_single_user@1", knowledge_package=package
+        scope = execution_scope_for_package(
+            package
         )
         variants = load_format_profile(
             scope.knowledge_package
@@ -359,7 +359,7 @@ def _enqueue_generation_harness(
     """把入队流程到准备门槛为止的持久化读取替换掉，其后一步抛哨兵。"""
 
     async def current_scope(_pool, **_kwargs):
-        return execution_scope_for_profile("local_single_user@1", knowledge_package=SSE_PACKAGE)
+        return execution_scope_for_package(SSE_PACKAGE)
 
     async def snapshot(_pool, _account_id, _report_id):
         return SimpleNamespace(

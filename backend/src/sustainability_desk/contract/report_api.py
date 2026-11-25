@@ -61,7 +61,6 @@ class ReportSummaryResponse(ReportApiModel):
     # Output language of the report, derived from its Profile's knowledge package (BCP 47).
     language: Language
     data_classification: Literal["synthetic", "customer"]
-    created_under_profile_id: str
     contract_version: str
     status: Literal["active", "archived"]
     created_at: str
@@ -82,7 +81,6 @@ class ReportCapabilitiesResponse(ReportApiModel):
     """Account 与单份 Report 合并后的实际能力。"""
 
     allowed_report_section_ids: list[str]
-    section_regeneration_limit: int = Field(ge=0)
     can_generate: bool
     can_regenerate_sections: bool
     can_export_word: bool
@@ -92,22 +90,6 @@ class ReportCapabilitiesResponse(ReportApiModel):
     collects_materiality_assessment: bool
     allowed_quantitative_metric_keys: list[str]
     allowed_report_artifact_kinds: list[Literal["word", "review"]]
-
-
-class InternalAuditArtifactResponse(ReportApiModel):
-    """内部审计权限持有者的跨 Account 交付物定位投影。"""
-
-    artifact_id: UUID
-    report_id: UUID
-    report_title: str = Field(min_length=1, max_length=200)
-    account_email: str = Field(min_length=3, max_length=320)
-    filename: str = Field(min_length=1, max_length=500)
-    created_at: str
-    download_href: str
-
-
-class InternalAuditArtifactListResponse(ReportApiModel):
-    artifacts: list[InternalAuditArtifactResponse]
 
 
 class ReportStateResponse(ReportApiModel):
@@ -248,15 +230,6 @@ StructuredInputErrorResponse = (
 )
 
 
-class RewriteAllowanceResponse(ReportApiModel):
-    """指定报告页面的服务端权威重写额度。"""
-
-    section_key: str
-    quota: int = Field(ge=0)
-    used: int = Field(ge=0)
-    remaining: int = Field(ge=0)
-
-
 class SectionGenerationFreshnessResponse(ReportApiModel):
     """当前模型可见输入与最近成功生成输入的比较结果。"""
 
@@ -327,13 +300,11 @@ class ReportApiContractBundle(ReportApiModel):
     block_provenance: ReportBlockProvenanceProjection | None = None
     report_preparation: ReportPreparationProjection | None = None
     report_generation: ReportGenerationProjection | None = None
-    internal_audit_artifacts: InternalAuditArtifactListResponse | None = None
     put_report_state: PutReportStateResponse | None = None
     assessment_input: AssessmentInputResponse | None = None
     quantitative_metrics: QuantitativeMetricsResponse | None = None
     structured_input_mutation: StructuredInputMutationResponse | None = None
     structured_input_conflict: StructuredInputConflictResponse | None = None
-    rewrite_allowance: RewriteAllowanceResponse | None = None
     generation_freshness: SectionGenerationFreshnessResponse | None = None
     module_title_generation: ModuleTitleGenerationResponse | None = None
     report_profile_options: ReportProfileOptionsResponse | None = None

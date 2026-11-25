@@ -1,5 +1,4 @@
-# ABOUTME: 整节生成批次数据库集成测试——初次不计、成功才计、并发预留、租约释放与 state_seq 原子性。
-# ABOUTME: 使用临时 SQLite 数据库，无真实模型调用。
+# ABOUTME(en): Covers SQLite section generation leases, replay and atomic report writes.
 from __future__ import annotations
 
 from sustainability_desk.contract.stored_report_state import StoredReportStateV4
@@ -17,13 +16,11 @@ from sustainability_desk.persistence.section_generations import (
     GenerationAlreadyRunningError,
     GenerationBatchStatusConflictError,
     GenerationIdempotencyConflictError,
-    GenerationQuotaExceededError,
     GenerationStateConflictError,
     complete_batch,
     fail_batch,
     latest_successful_input_fingerprint,
     reserve_batch,
-    rewrite_allowance,
 )
 from knowledge_package_fixtures import SSE_PACKAGE
 
@@ -65,7 +62,7 @@ async def _report(database, account_id):
     )
 
 
-async def _reserve(database, account_id, report_id, seq, *, key=None, quota=3):
+async def _reserve(database, account_id, report_id, seq, *, key=None):
     return await reserve_batch(
         database,
         account_id=account_id,
@@ -74,39 +71,28 @@ async def _reserve(database, account_id, report_id, seq, *, key=None, quota=3):
         expected_block_ids=EXPECTED,
         idempotency_key=key or uuid4(),
         base_state_seq=seq,
-        regeneration_quota=quota,
         input_fingerprint="a" * 64,
     )
 
 
-async def test_initial_is_free_and_only_successful_regenerations_consume(database, account):
+async def test_section_can_be_regenerated_past_the_retired_limit(database, account):
     report = await _report(database, account)
-    seq = 1
-    initial = await _reserve(database, account, report.id, seq)
-    assert initial.mode == "initial"
-    seq = await complete_batch(database, batch=initial, results=RESULTS, package=SSE_PACKAGE)
-    allowance = await rewrite_allowance(
-        database, report_id=report.id, section_key="climate_change", quota=3
-    )
-    assert (allowance.used, allowance.remaining) == (0, 3)
+    batch = await _reserve(database, account, report.id, 1)
+    assert batch.mode == "initial"
+    seq = await complete_batch(database, batch=batch, results=RESULTS, package=SSE_PACKAGE)
 
     failed = await _reserve(database, account, report.id, seq)
-    assert failed.mode == "regeneration"
     await fail_batch(database, failed.id, "block_failed")
-    allowance = await rewrite_allowance(
-        database, report_id=report.id, section_key="climate_change", quota=3
-    )
-    assert (allowance.used, allowance.reserved, allowance.remaining) == (0, 0, 3)
+    assert (await reports_dal.get_state(database, account, report.id)).state_seq == seq
 
-    for used in range(1, 4):
+    for _ in range(11):
         batch = await _reserve(database, account, report.id, seq)
+        assert batch.mode == "regeneration"
         seq = await complete_batch(database, batch=batch, results=RESULTS, package=SSE_PACKAGE)
-        allowance = await rewrite_allowance(
-            database, report_id=report.id, section_key="climate_change", quota=3
-        )
-        assert allowance.used == used
-    with pytest.raises(GenerationQuotaExceededError):
-        await _reserve(database, account, report.id, seq)
+
+    state = await reports_dal.get_state(database, account, report.id)
+    assert state.state_seq == 13
+    assert EXPECTED[0] in state.state["generatedBlocks"]
 
 
 async def test_active_batch_reserves_section_and_expired_lease_releases(database, account):
@@ -209,7 +195,6 @@ async def test_latest_successful_input_fingerprint_reads_the_frozen_value(databa
         expected_block_ids=EXPECTED,
         idempotency_key=uuid4(),
         base_state_seq=1,
-        regeneration_quota=3,
         input_fingerprint="b" * 64,
     )
     seq = await complete_batch(database, batch=first, results=RESULTS, package=SSE_PACKAGE)
@@ -230,7 +215,6 @@ async def test_latest_successful_input_fingerprint_reads_the_frozen_value(databa
         expected_block_ids=EXPECTED,
         idempotency_key=uuid4(),
         base_state_seq=seq,
-        regeneration_quota=3,
         input_fingerprint="c" * 64,
     )
     await fail_batch(database, later.id, "deliberate")

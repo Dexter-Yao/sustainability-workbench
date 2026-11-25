@@ -1,5 +1,5 @@
 // ABOUTME: 章节动作入口的渲染回归——只在议题章节（H2）且动作已提供时出现，且为标题的兄弟节点。
-// ABOUTME: 权益不含整节重写时页面不传该动作，按钮随之不渲染；此处以「是否传入」模拟这两种情形。
+// ABOUTME: 账户无法执行整节重写时页面不传该动作，按钮随之不渲染；此处以「是否传入」模拟这两种情形。
 // @vitest-environment happy-dom
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -71,7 +71,7 @@ afterEach(() => {
 });
 
 describe("章节动作入口", () => {
-  it("未提供动作时不渲染按钮——权益不含整节重写即此情形", () => {
+  it("未提供动作时不渲染按钮——账户无法执行整节重写即此情形", () => {
     renderDocument();
     expect(screen.queryByRole("button", { name: "重写本节" })).toBeNull();
   });

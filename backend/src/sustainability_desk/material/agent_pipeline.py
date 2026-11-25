@@ -21,7 +21,7 @@ from sustainability_desk.contract.compiled_definition import (
 from sustainability_desk.contract.layout_asset_slots import layout_asset_slots
 from sustainability_desk.contract.stored_report_state import StoredReportStateV4
 from sustainability_desk.accounts.service import (
-    AccountEntitlementError,
+    AccountNotFoundError,
     effective_report_scope,
 )
 from sustainability_desk.llm.model_registry import resolve_default_model_id
@@ -30,7 +30,7 @@ from sustainability_desk.llm.ai_observability import (
     create_observation_run,
     observe_generation,
 )
-from sustainability_desk.accounts.entitlement_profiles import ReportScopeKind
+from sustainability_desk.accounts.report_execution_scope import ReportScopeKind
 from sustainability_desk.observability.registry import Stage, register_stage
 from sustainability_desk.observability.stages import open_stage
 from sustainability_desk.material.intake.file_agent_ai import (
@@ -110,7 +110,7 @@ MAPPING_SCOPE_CHECK_STAGE = register_stage(
     Stage(id="material.mapping.scope_check", kind="deterministic", scopes=_PIPELINE_SCOPES)
 )
 # synchronize 不受执行范围约束：三个调用点中两个在 API 请求内（无工作单元、无 scope），
-# worker 侧触发时若本 run 已因权益校验失败，scope 同样不可得。
+# worker 侧触发时若本 run 已因账户或报告范围校验失败，scope 同样不可得。
 MAPPING_SYNCHRONIZE_STAGE = register_stage(
     Stage(id="material.mapping.synchronize", kind="deterministic")
 )
@@ -139,7 +139,7 @@ def file_material_scopes(
 ) -> tuple[FileMaterialScope, ...]:
     """派生 File Agent 的资料 scope 目录：完整报告定义的全部 scope，标记本次报告覆盖。
 
-    目录不随权益范围或重要性评估收窄——否则只对范围外议题有价值的资料在类型系统里
+    目录不随报告范围或重要性评估收窄——否则只对范围外议题有价值的资料在类型系统里
     无法表达为「相关但不在本次报告」，只能被判成 not_relevant 而静默丢弃。Mapping 任务
     仍只按 `effective_assembly` 建立，范围外 scope 的资料自然不进入生成上下文。
     """
@@ -202,8 +202,6 @@ async def enqueue_file_agent_for_binding(
     account_context = await read_account_context(database, account_id)
     report_summary = await reports_dal.get_report_summary(database, account_id, report_id)
     execution_scope = effective_report_scope(
-        account_context,
-        created_under_profile_id=report_summary.created_under_profile_id,
         report_profile_id=report_summary.report_profile_id,
     )
     if not account_context.active or not execution_scope.material_agent_enabled:
@@ -306,8 +304,6 @@ async def enqueue_image_agent_for_binding(
     account_context = await read_account_context(database, account_id)
     report_summary = await reports_dal.get_report_summary(database, account_id, report_id)
     execution_scope = effective_report_scope(
-        account_context,
-        created_under_profile_id=report_summary.created_under_profile_id,
         report_profile_id=report_summary.report_profile_id,
     )
     if not account_context.active or not execution_scope.material_agent_enabled:
@@ -383,7 +379,7 @@ async def enqueue_image_agent_for_binding(
 
 
 NON_RETRYABLE_WORKER_ERROR_TYPES = (
-    AccountEntitlementError,
+    AccountNotFoundError,
     pipeline_dal.MaterialAgentPipelinePersistenceError,
     ValueError,
 )
@@ -392,7 +388,7 @@ NON_RETRYABLE_WORKER_ERROR_TYPES = (
 def is_retryable_worker_error(error: BaseException) -> bool:
     """判定 worker 失败能否在 attempt 余量内回置 queued 重试。
 
-    权益失效、持久化合同不一致与冻结输入契约错误是确定性失败，重跑同一输入
+    账户不可用、持久化合同不一致与冻结输入契约错误是确定性失败，重跑同一输入
     不会改变结果；其余（模型行为异常、网络与存储等瞬时错误）默认可重试，
     成本由 max_attempts 封顶。
     """
@@ -761,8 +757,6 @@ async def synchronize_mapping_runs(
     account_context = await read_account_context(database, account_id)
     report_summary = await reports_dal.get_report_summary(database, account_id, report_id)
     execution_scope = effective_report_scope(
-        account_context,
-        created_under_profile_id=report_summary.created_under_profile_id,
         report_profile_id=report_summary.report_profile_id,
     )
     if not account_context.active or not execution_scope.material_agent_enabled:
@@ -1015,12 +1009,10 @@ async def _assert_pipeline_scope(
     context = await read_account_context(database, account_id)
     summary = await reports_dal.get_report_summary(database, account_id, report_id)
     scope = effective_report_scope(
-        context,
-        created_under_profile_id=summary.created_under_profile_id,
         report_profile_id=summary.report_profile_id,
     )
     if required_capability == "material_agent" and (
         not context.active or not scope.material_agent_enabled
     ):
-        raise AccountEntitlementError("资料 Agent 权益已失效")
+        raise pipeline_dal.MaterialAgentPipelinePersistenceError("当前账户无权处理报告资料")
     return scope

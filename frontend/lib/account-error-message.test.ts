@@ -29,13 +29,13 @@ describe("accountErrorMessage", () => {
     expect(message).toBe("启动授权无效或已过期。请从启动器重新打开。");
   });
 
-  it("按稳定 code 出文案，不转述后端 message", async () => {
+  it("读取后端为 403 生成的文案", async () => {
     const error = await parseErrorResponse(
-      jsonResponse({ detail: { code: "active_report_limit_reached", message: "internal detail" } }, 403),
+      jsonResponse({ detail: { code: "capability_denied", message: "当前账户暂不能新建报告" } }, 403),
       "暂时无法新建报告",
     );
 
-    expect(accountErrorMessage(error, "暂时无法新建报告")).toBe("活跃报告已达上限，删除不再需要的报告后可新建");
+    expect(accountErrorMessage(error, "暂时无法新建报告")).toBe("当前账户暂不能新建报告");
   });
 
   it("5xx 不呈现后端原文——那类消息是给运维看的", () => {

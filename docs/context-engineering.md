@@ -110,7 +110,7 @@ Provider File API 解析。`read_file` 每次返回完整 Markdown 产物，不�
 
 File Agent 的报告背景是完整报告定义的全部 Mapping scope 标题（前置报告区域与 22 个议题），由既有
 `topic_registry.yaml` 派生，不另建平行 target catalog；`EffectiveReportScope` 只决定其中哪些 scope
-标为「本次报告覆盖」（`withinReportScope`），并在任务数据里明示覆盖范围。目录不随权益或重要性评估
+标为「本次报告覆盖」（`withinReportScope`），并在任务数据里明示覆盖范围。目录不随报告范围或重要性评估
 收窄：只对本次报告未覆盖范围有价值的文件仍判 `relevant`，其材料如实归入真实适用 scope，保留在
 `FileDossier` 里但不进入本次 Mapping 与生成上下文（Mapping 任务只按当前有效范围装配）。只涉及范围外
 议题的文件不得因范围收窄被判为 `not_relevant`，也不得被硬归到范围内 scope。它不把完整 Block 任务或 Prompt 泄漏给单文件 Agent。

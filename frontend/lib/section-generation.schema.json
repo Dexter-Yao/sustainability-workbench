@@ -845,36 +845,6 @@
       "title": "SectionDisplayTitle",
       "type": "object"
     },
-    "SectionRewriteAllowance": {
-      "additionalProperties": false,
-      "description": "整节生成完成后的服务端权威重写额度。",
-      "properties": {
-        "quota": {
-          "minimum": 0,
-          "type": "integer"
-        },
-        "used": {
-          "minimum": 0,
-          "type": "integer"
-        },
-        "reserved": {
-          "minimum": 0,
-          "type": "integer"
-        },
-        "remaining": {
-          "minimum": 0,
-          "type": "integer"
-        }
-      },
-      "required": [
-        "quota",
-        "used",
-        "reserved",
-        "remaining"
-      ],
-      "title": "SectionRewriteAllowance",
-      "type": "object"
-    },
     "TableGenerationResult": {
       "additionalProperties": false,
       "description": "从 Report 表格状态投影的一项表格结果。",
@@ -955,9 +925,6 @@
           "type": "null"
         }
       ]
-    },
-    "allowance": {
-      "$ref": "#/$defs/SectionRewriteAllowance"
     }
   },
   "required": [
@@ -969,8 +936,7 @@
     "section_titles",
     "input_fingerprint",
     "freshness",
-    "company_business_summary",
-    "allowance"
+    "company_business_summary"
   ],
   "title": "SectionGenerationResponse",
   "type": "object"

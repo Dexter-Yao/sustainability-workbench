@@ -16,7 +16,6 @@ from fastapi.responses import Response
 
 from sustainability_desk.persistence.sqlite_accounts import read_account_context
 from sustainability_desk.accounts.service import (
-    AccountEntitlementError,
     AccountNotFoundError,
     report_capabilities,
 )
@@ -133,8 +132,8 @@ async def authorized_report_projection(
             context.account_id,
             report_id,
         )
-    except (AccountNotFoundError, AccountEntitlementError):
-        raise HTTPException(status_code=403, detail="Account 权益状态异常")
+    except AccountNotFoundError:
+        raise HTTPException(status_code=403, detail="本机账户不可用")
     except reports_dal.ReportNotFoundError:
         raise HTTPException(status_code=404, detail="报告不存在")
     try:
@@ -148,7 +147,6 @@ async def authorized_report_projection(
         )
     capabilities = report_capabilities(
         context,
-        created_under_profile_id=summary.created_under_profile_id,
         report_profile_id=summary.report_profile_id,
     )
     if not capabilities["can_generate"]:

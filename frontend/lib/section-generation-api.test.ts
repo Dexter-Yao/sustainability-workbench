@@ -26,7 +26,6 @@ function response() {
     input_fingerprint: "a".repeat(64),
     freshness: "fresh",
     company_business_summary: null,
-    allowance: { quota: 10, used: 1, reserved: 0, remaining: 9 },
   };
 }
 
@@ -53,7 +52,7 @@ describe("整节重写客户端", () => {
       "33333333-3333-4333-8333-333333333333",
     );
 
-    expect(result.allowance.remaining).toBe(9);
+    expect(result.mode).toBe("regeneration");
     const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
     expect(url).toContain(`/api/reports/${reportId}/sections/sm.strategy/generations`);
     expect(init.method).toBe("POST");

@@ -80,7 +80,7 @@ def active_report_file_count(
     connection: sqlite3.Connection,
     workspace_id: UUID,
 ) -> int:
-    """统一计算占用当前报告文件额度的 active 且准入成功文件。"""
+    """统一计算占用当前报告文件容量的 active 且准入成功文件。"""
 
     return int(
         fetch_value(connection, REPORT_FILE_CAPACITY_COUNT_SQL, workspace_id)
@@ -855,7 +855,7 @@ async def restore_report_material_binding(
     binding_id: UUID,
     max_files_per_report: int,
 ) -> None:
-    """在容量锁内恢复 Binding；failed Source 不占文件额度。"""
+    """在容量锁内恢复 Binding；failed Source 不占文件容量。"""
 
     def operation(connection: sqlite3.Connection) -> None:
 

@@ -420,14 +420,12 @@ def test_snapshot_marks_applied_proposal_stale_after_later_report_edit() -> None
 @dataclass
 class _Summary:
     report_profile_id: str = "sse_zh_hans@1"
-    created_under_profile_id: str = "local_single_user@1"
     contract_version: str = "contract-1"
     data_classification: str = "synthetic"
 
 
 class _Context:
     account_id = uuid4()
-    profile_id = "local_single_user@1"
 
 
 @pytest.mark.asyncio

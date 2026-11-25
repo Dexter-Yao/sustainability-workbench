@@ -39,7 +39,7 @@
 | 准则披露覆盖判定 | `backend/src/sustainability_desk/contract/disclosure_coverage.py` |
 | 持久化数据合同 | `backend/src/sustainability_desk/persistence/sqlite_workbench.py` 安装并校验本机数据库 |
 | 资料工作区领域合同与报告写入适配 | `backend/src/sustainability_desk/material/intake/`、`backend/src/sustainability_desk/material/input_adapter.py` |
-| Account、权益与报告范围合同 | `docs/account-system.md` |
+| 账户、报告访问与本机排障 | `docs/account-system.md` |
 | 契约版本标识 | `backend/src/sustainability_desk/contract/contract_version.py` |
 | 确定性合同编译与关系索引 | `backend/src/sustainability_desk/contract/compiled_definition.py` |
 | 合同审计 | `backend/src/sustainability_desk/contract/audit.py` |
@@ -57,7 +57,7 @@
 
 ### Report
 
-内容层 `Report` 是一次报告实例；产品实体 `reports` 的 Account 归属、`report_type` 与权益语义见 `docs/account-system.md`，不在本文重复定义。
+内容层 `Report` 是一次报告实例；产品实体 `reports` 的 账户归属、报告类型与访问边界见 `docs/account-system.md`，不在本文重复定义。
 
 - `fields`：报告主体字段，如公司简称、行业、主营业务。
 - `intakeItems`：用户围绕议题填写的问题与答案。
@@ -196,8 +196,8 @@
   PNG、JPEG、WebP 与单页 PDF（声明为排版素材的多页 PDF 拒收，须以语义资料上传；同一扩展名两种
   role 由前端声明区分）。上传或存储失败不计入 active 上限。重复 SHA 不创建第二份资料，也不静默覆盖
   用户新填写的声明。
-- `EffectiveReportScope` 不是新业务实体；它由权益档位派生当前 Report 的可写章节、量化指标、文件标签、
-  资料 Agent 与交付物边界（单档模式下恒为 `full_simplified`，`accounts/report_execution_scope.py`）。所有
+- `EffectiveReportScope` 不是新业务实体；它从报告所属知识包派生可写章节、量化指标、文件标签、
+  资料 Agent 与交付物边界（当前范围为 `full_simplified`，`accounts/report_execution_scope.py`）。所有
   HTTP 入口、队列 worker 与 renderer 在执行时重算该投影。范围的**收集侧与报告侧是两套口径、不得混用**：
   收集侧决定用户能声明什么、能落库什么，报告侧决定什么进入装配与交付物；新增受限范围时只在能力表增行。
   File Agent 的 `FileMaterialScope` 目录始终是完整报告定义的全部 scope，`within_report_scope` 标记本次报告
@@ -354,8 +354,7 @@ locator、字符 offset、数组索引和未知字段均在协议边界 fail clo
 - **未评分**（`complete_coverage`）：`sm.unscored_purpose` / `_identification` / `_screening` /
   `_coverage` 四段确定性叙述，文本经人工审定。
 
-触发条件用 `meta.materialityStrategy`（报告级事实），**不用** `includes_materiality_assessment`
-（账户权益）——后者恒为 `True`，分支不可达；且权益按设计不进 Report，`appears_when` 无法也不应读取它。
+触发条件用 `meta.materialityStrategy`（报告级事实）。`includes_materiality_assessment` 是知识包的适用性投影，不用于区分是否已评分。
 
 `sm.unscored_coverage` 的议题数量与准则名称都是派生事实，不写死：前者
 （`assessment.applicableTopicCount`）随科技伦理适用性与披露档位变化，后者
@@ -517,7 +516,7 @@ locator、字符 offset、数组索引和未知字段均在协议边界 fail clo
 
 `worker_runs` 统一保存资料和报告生成任务的状态、租约、尝试次数。各任务的领域资料独立保存冻结输入、检查点、结果和收据。写事务用 `BEGIN IMMEDIATE` 同时核验归属、租约、资料版本和当前报告序号。报告正文、生成修订、产物引用和审计同时提交。模型执行及文件渲染在事务外，读取时校验 Word 文件内容指纹。
 
-账户、Grant、Profile、报告所有权与整节生成账本的长期语义统一由 `docs/account-system.md` 承载；本文只记录结构化 Report 状态与内容 schema 的边界。
+账户、报告所有权与整节生成账本的长期语义统一由 `docs/account-system.md` 承载；本文只记录结构化 Report 状态与内容 schema 的边界。
 
 - 轻量版 `report_states.state` 只接受后端独立领域模型 `StoredReportStateV4`。API 与数据库读写边界均先用该模型严格解析；同一模型导出 JSON Schema、前端生成类型和 Ajv 运行时 parser，浏览器本地状态与服务端响应不得各自维护手写宽松解析器。V4 保存字段值、问卷答案、`assessmentInput`、利益相关方 Profile、`sectionTitles`、生成正文、普通表格用户行、素材图片放置（`imageBlocks`：承载块 → 按序 `layoutAssetIds`，由生成 worker 依 `evidence_assets.placement_scope_id` 经契约承载位映射确定性写入；题注与替代文本归 `evidence_assets` owner，不入 state）；题目定义、`collectionPriority`、章节树、块合同、列、显隐、编译定义、派生表行与 Plate 文本骨架不入库。旧版本、损坏 JSON、缺失版本与任何层级的未知字段均明确拒绝，不提供迁移、别名、双读或兼容分支；`state_seq` 乐观锁冲突返回 409。
 - HTTP 错误响应是用户可见投影，不是异常的字符串化。主形态是 `sustainability_desk.contract.api_error` 的
@@ -544,7 +543,7 @@ locator、字符 offset、数组索引和未知字段均在协议边界 fail clo
   把路径参数替换成不存在的 id 后逐条打，扫描响应中的内部标识痕迹。覆盖面必须保持「默认打开」——
   手写 URL 靠人登记的探测清单会让新链路整条走在守卫之外。
 
-- 驱动报告导航、状态序号与内容写回的核心响应（报告摘要/列表、状态快照、保存序号、重写额度、生成新鲜度、整节生成和模块标题生成）由后端严格 Pydantic 响应模型单点定义，并导出 JSON Schema、生成 TypeScript 与 Ajv parser；浏览器消费前必须 parse-first，不得以 `as` 信任网络 JSON。展示型或一次性低风险接口尚未纳入该组时，不得宣称全 API 已完成同源合同。
+- 驱动报告导航、状态序号与内容写回的核心响应（报告摘要/列表、状态快照、保存序号、生成新鲜度、整节生成和模块标题生成）由后端严格 Pydantic 响应模型单点定义，并导出 JSON Schema、生成 TypeScript 与 Ajv parser；浏览器消费前必须 parse-first，不得以 `as` 信任网络 JSON。展示型或一次性低风险接口尚未纳入该组时，不得宣称全 API 已完成同源合同。
 - 资料链与报告状态分表持久化：`MaterialSource`、声明 revision、binding、`NormalizedMaterial`、File Agent Run、
 `FileDossier`、`FileMaterial`、AttentionItem、MaterialSetSnapshot、Mapping Run、`BlockMaterialDecision`、
 Report Revision、Artifact 和追加式事件各自保存自己的事实；不得塞入 `report_states.state` 或复制为
@@ -578,14 +577,14 @@ Block revision → Artifact」。用户结构化输入走自己的事实分支�
 - File/Image Agent 与 Mapping worker 使用带租约、尝试次数、输入指纹和幂等键的 durable job；单文件和
   单章节失败彼此隔离，租约超时可恢复。三类 run 的失败语义一致：worker 失败按错误类型分流——瞬时错误
   （模型行为异常、网络、存储等）在 attempt 余量内回置 queued 等待重新 claim，并保留本次
-  failure_code/receipt 作为失败痕迹（下次终结覆盖）；权益失效、持久化合同不一致与冻结输入契约错误
-  （`AccountEntitlementError`/`MaterialAgentPipelinePersistenceError`/`ValueError`）是确定性失败，
+  failure_code/receipt 作为失败痕迹（下次终结覆盖）；账户不可用、持久化合同不一致与冻结输入契约错误
+  （`AccountNotFoundError`/`MaterialAgentPipelinePersistenceError`/`ValueError`）是确定性失败，
   与 attempt 用尽一样直接落终态 failed。claim SQL 只认领 queued，failed 保持无歧义终态。
   任务状态由服务端迁移，模型只能提交 typed proposal，不能自行决定持久化状态、权限或报告生成。
 - 契约（章节树、议题合同、准则要求、提示词配置）保持后端 YAML SSOT；`reports.contract_version` 建报时钉住 `contract_version()` 内容摘要（`cv-<12hex>`），契约文件任何变更自动产生新版本，契约升级须是显式操作。恢复运行时 Report 的固定链路为「当前模板 + 状态事实 → `/api/plan` 装配动态章节 → 按稳定 key 回填状态 → 重建定量指标投影」；请求携带已钉住版本，不一致时 `/api/plan` 返回 `409 contract_upgrade_required`，不得静默升级或迁移。
 - `report_events` 是只追加操作审计流水。`generation_runs` 是产品生成任务的可变聚合投影：任务开始插入 `running`，结束在 `finally` 更新为 `succeeded/failed`，并从本任务的 `model_invocation` 事件聚合调用、token、耗时与传输尝试；该数据库投影不保存 prompt、模型正文、用户资料或认证主体，完整调用内容由权限受限的 AI 观测 JSONL 单独持有，账户归属只通过 `reports.account_id` 推导。
 - 报告级生成事件合同 `sustainability_desk.report_generation.v1` 的 `event_type` 含 `export_blocked`：生成成功提交前对新报告状态跑与工作台「导出前检查」同一道 `diagnose`，存在阻断级问题时正文与 revision 照常保存，但本次不产出任何用户可见交付物（`_validate_completion` 拒绝携带 artifact），并追加 `action_required` 的 `export_blocked` 事件。修订保留阻断明细，用户根据提示完成输入后可重新生成。无阻断时写入三类交付物并发 `artifacts_ready`。
-- `section_regeneration_batches.input_fingerprint` 冻结该次完整成功生成实际消费的页面 `ModelContext` 集合指纹。当前输入与最近成功批次指纹不一致时，正文标为 stale 但保持可见且不自动重写；只有用户显式成功重写才替换正文并按既有规则计入额度，失败、检查新鲜度或路径切换均不计数。
+- `section_regeneration_batches.input_fingerprint` 冻结该次完整成功生成实际消费的页面 `ModelContext` 集合指纹。当前输入与最近成功批次指纹不一致时，正文标为 stale 但保持可见且不自动重写；用户显式发起的重写成功后才替换正文。
 - `report_events` 由服务端写入，但**不止业务动作**：除建报、保存、归档、生成、导出等业务事件外，还包含**前端产品遥测**（`page_reached` / `page_error`，`persistence/product_telemetry.py`，以 `actor='user'` 落库，由浏览器 POST 触发）与 `/api/export` 导出闸的 `workbench_export_blocked`（事件名沿用旧称，与生成侧 `export_blocked` 是两回事）。遥测事件不是业务审计事实，消费审计流水时须按 `event_type` 过滤，不要把它们当成用户业务动作。注意 `event_type` **无 CHECK 约束**（仅 `actor` 受约束为 `user|system|llm`），值域会持续增长，本行的枚举是当前快照而非封闭清单。正文生成成功或用户编辑后的有效内容统一为 `ready`；不存在段落、表格行或整表的“采纳”状态与客户端采纳事件。
 - `/api/export?report_id=` 将成功的 Word 文件存入本机 `objects/exports`。审计记录内容指纹和字节数，文件存储失败时允许下载并记录 `archived=false`。
-- 账户能力、报告范围、启动授权和整节生成额度见[账户文档](./account-system.md)。
+- 账户能力、报告范围、启动授权和整节生成批次见[账户文档](./account-system.md)。

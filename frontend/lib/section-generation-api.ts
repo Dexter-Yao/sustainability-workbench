@@ -1,5 +1,5 @@
 // ABOUTME: 整节重写的受保护 API 客户端：发起重写、查新鲜度，响应先经后端同源合同解析。
-// ABOUTME: 额度、批次模式与阻断判定都由服务端裁决；浏览器按 id 请求，不自行解释能力。
+// ABOUTME: 批次与阻断判定都由服务端裁决；浏览器按 id 请求，不自行解释能力。
 "use client";
 
 import { localApiFetch } from "./local-session";
@@ -43,7 +43,7 @@ function sectionUrl(reportId: string, sectionKey: string, suffix: string): strin
  * 重写整节。
  *
  * 服务端会重新裁定门禁：本节含按资料出具的内容而报告尚无资料快照时返回 422，
- * 额度用尽返回 403，已有进行中批次或 state_seq 过期返回 409——这些都不在客户端预判。
+ * 已有进行中批次或 state_seq 过期返回 409，由服务端裁定。
  */
 export async function regenerateSection(
   reportId: string,

@@ -90,13 +90,11 @@ export interface ReportApiContractBundle {
   block_provenance?: ReportBlockProvenanceProjection | null;
   report_preparation?: ReportPreparationProjection | null;
   report_generation?: ReportGenerationProjection | null;
-  internal_audit_artifacts?: InternalAuditArtifactListResponse | null;
   put_report_state?: PutReportStateResponse | null;
   assessment_input?: AssessmentInputResponse | null;
   quantitative_metrics?: QuantitativeMetricsResponse | null;
   structured_input_mutation?: StructuredInputMutationResponse | null;
   structured_input_conflict?: StructuredInputConflictResponse | null;
-  rewrite_allowance?: RewriteAllowanceResponse | null;
   generation_freshness?: SectionGenerationFreshnessResponse | null;
   module_title_generation?: ModuleTitleGenerationResponse | null;
   report_profile_options?: ReportProfileOptionsResponse | null;
@@ -112,7 +110,6 @@ export interface ReportSummaryResponse {
   report_profile_id: string;
   language: "zh-Hans" | "zh-Hant" | "en";
   data_classification: "synthetic" | "customer";
-  created_under_profile_id: string;
   contract_version: string;
   status: "active" | "archived";
   created_at: string;
@@ -375,7 +372,6 @@ export interface StoredCompanyBusinessSummary {
  */
 export interface ReportCapabilitiesResponse {
   allowed_report_section_ids: string[];
-  section_regeneration_limit: number;
   can_generate: boolean;
   can_regenerate_sections: boolean;
   can_export_word: boolean;
@@ -625,21 +621,6 @@ export interface ReportArtifactProjection {
   media_type: string;
   download_href: string;
 }
-export interface InternalAuditArtifactListResponse {
-  artifacts: InternalAuditArtifactResponse[];
-}
-/**
- * 内部审计权限持有者的跨 Account 交付物定位投影。
- */
-export interface InternalAuditArtifactResponse {
-  artifact_id: string;
-  report_id: string;
-  report_title: string;
-  account_email: string;
-  filename: string;
-  created_at: string;
-  download_href: string;
-}
 /**
  * 成功持久化后的新状态序号。
  */
@@ -783,15 +764,6 @@ export interface StructuredInputConflictResponse {
   code?: "report_state_conflict";
   message: string;
   current: StructuredInputMutationResponse;
-}
-/**
- * 指定报告页面的服务端权威重写额度。
- */
-export interface RewriteAllowanceResponse {
-  section_key: string;
-  quota: number;
-  used: number;
-  remaining: number;
 }
 /**
  * 当前模型可见输入与最近成功生成输入的比较结果。

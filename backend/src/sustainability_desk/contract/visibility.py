@@ -76,8 +76,8 @@ def resolve_path(path: str, report: Report) -> tuple[bool, object | None]:
         return True, quantitative_metric_value(report, key)
     if path.startswith("disclosureProfile.") or path.startswith("appendixPackage."):
         return True, resolve_report_ref(path, report)
-    # 议题重要性策略是报告级事实（用户是否评分），不是账户权益。
-    # 权益（EffectiveReportScope）按设计不进 Report，故条件只能读这里。
+    # 议题重要性策略是报告级事实（用户是否评分），独立于账户状态。
+    # 条件读取 Report 中的实际评估策略。
     if path == "meta.materialityStrategy":
         return True, (report.meta.materialityStrategy if report.meta else None)
     if path.startswith("assessment."):

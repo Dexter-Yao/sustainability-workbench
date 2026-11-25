@@ -32,15 +32,6 @@ class TableGenerationResult(SectionGenerationContractModel):
     rows: list[GsTableRow]
 
 
-class SectionRewriteAllowance(SectionGenerationContractModel):
-    """整节生成完成后的服务端权威重写额度。"""
-
-    quota: int = Field(ge=0)
-    used: int = Field(ge=0)
-    reserved: int = Field(ge=0)
-    remaining: int = Field(ge=0)
-
-
 class SectionGenerationResponse(SectionGenerationContractModel):
     """整节生成或幂等重放的完整公共响应。"""
 
@@ -53,4 +44,3 @@ class SectionGenerationResponse(SectionGenerationContractModel):
     input_fingerprint: str = Field(min_length=64, max_length=64)
     freshness: Literal["fresh"]
     company_business_summary: str | None
-    allowance: SectionRewriteAllowance

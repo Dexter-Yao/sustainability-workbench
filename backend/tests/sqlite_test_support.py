@@ -36,11 +36,6 @@ async def insert_account(database: SQLiteDatabase) -> UUID:
             connection, "INSERT INTO accounts(id, registered_at, last_active_at) VALUES (?, utc_now(), utc_now())",
             account_id,
         )
-        execute(
-            connection,
-            "INSERT INTO account_entitlement_grants(id, account_id, profile_id, starts_at) VALUES (?, ?, ?, utc_now())",
-            uuid4(), account_id, "local_single_user@1",
-        )
 
     await database.write(write)
     return account_id

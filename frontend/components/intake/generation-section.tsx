@@ -8,13 +8,11 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import { Button } from "@/components/ui/Button";
 import { StatusDot } from "@/components/ui/StatusDot";
-import { useAccount } from "@/lib/account-context";
 import { interpolate, type Dictionary } from "@/lib/i18n/dictionary";
 import { useT } from "@/lib/i18n/locale-context";
 import type { Report } from "@/lib/schema";
 import { useApp } from "@/lib/app-context";
 import { activeReportScope } from "@/lib/active-report-scope";
-import { entitlementLabel } from "@/lib/entitlement-label";
 import {
   fetchReportPreparation,
   type ReportFileIntake,
@@ -63,7 +61,6 @@ export function GenerationSection({
   const t = useT();
   const areaTitles = t.generation.areaTitles as Record<string, string | undefined>;
   const { report, activeReportId, activeReportCapabilities, savedAt } = useApp();
-  const { snapshot: account } = useAccount();
   const router = useRouter();
   const scope = activeReportScope(activeReportCapabilities);
   const [preparation, setPreparation] = useState<ReportPreparation | null>(null);
@@ -170,31 +167,24 @@ export function GenerationSection({
   if (!activeReportId || !preparation) return null;
 
   const materialsBlocked = blockedFileCount > 0;
-  // 权益不可用（过期/未生效）是比「必填未完成」更根本的原因，必须先于阻断清单如实陈述——
-  // 否则过期用户会看到「生成前还需完成必填信息」的错误指引。
-  // capability 尚未到达时 canGenerate 同样为 false，但那是「还不知道」，不是「权益不可用」；
-  // 必须先分流成加载态，否则等待期间会误判成权益问题。
-  const entitlement = account?.entitlement ?? null;
   const disabledReason = scope.status === "loading"
-    ? t.generation.entitlementLoading
+    ? t.generation.reportAccessLoading
     : !scope.canGenerate
-    ? entitlement?.expired
-      ? interpolate(t.generation.entitlementExpired, { profile: entitlementLabel(entitlement.profile_id, t) })
-      : t.generation.entitlementInactive
-    : !preparation.generation_eligible
-      ? preparation.generation_blockers.length > 0
-        // 清单渲染在按钮**之上**（本文件「生成前需要完成 N 项」区块），若文案写
-        // 「见下方清单」，用户照着往下找什么也没有。方位词与
-        // 实际版面必须一致，否则等于把人指向空处。
-        ? interpolate(t.generation.blockedByChecklist, { count: preparation.generation_blockers.length })
-        : t.generation.blockedGeneric
-      : materialsBlocked
-      ? interpolate(t.generation.blockedByFile, { filename: intake?.sources.find((source) => source.parse_status === "failed")?.filename ?? t.generation.unparsableFile })
-      : processing
-        ? t.generation.materialsProcessingHint
-        : generationPending
-          ? t.generation.starting
-          : undefined;
+      ? t.generation.accountCannotGenerate
+      : !preparation.generation_eligible
+        ? preparation.generation_blockers.length > 0
+          // 清单渲染在按钮**之上**（本文件「生成前需要完成 N 项」区块），若文案写
+          // 「见下方清单」，用户照着往下找什么也没有。方位词与
+          // 实际版面必须一致，否则等于把人指向空处。
+          ? interpolate(t.generation.blockedByChecklist, { count: preparation.generation_blockers.length })
+          : t.generation.blockedGeneric
+        : materialsBlocked
+        ? interpolate(t.generation.blockedByFile, { filename: intake?.sources.find((source) => source.parse_status === "failed")?.filename ?? t.generation.unparsableFile })
+        : processing
+          ? t.generation.materialsProcessingHint
+          : generationPending
+            ? t.generation.starting
+            : undefined;
 
   return (
     <section aria-label={t.generation.heading} style={{ borderTop: "1px solid var(--border)", paddingTop: 22 }}>

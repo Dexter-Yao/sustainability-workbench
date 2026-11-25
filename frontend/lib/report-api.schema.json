@@ -891,68 +891,6 @@
       "title": "Inline",
       "type": "object"
     },
-    "InternalAuditArtifactListResponse": {
-      "additionalProperties": false,
-      "properties": {
-        "artifacts": {
-          "items": {
-            "$ref": "#/$defs/InternalAuditArtifactResponse"
-          },
-          "type": "array"
-        }
-      },
-      "required": [
-        "artifacts"
-      ],
-      "title": "InternalAuditArtifactListResponse",
-      "type": "object"
-    },
-    "InternalAuditArtifactResponse": {
-      "additionalProperties": false,
-      "description": "内部审计权限持有者的跨 Account 交付物定位投影。",
-      "properties": {
-        "artifact_id": {
-          "format": "uuid",
-          "type": "string"
-        },
-        "report_id": {
-          "format": "uuid",
-          "type": "string"
-        },
-        "report_title": {
-          "maxLength": 200,
-          "minLength": 1,
-          "type": "string"
-        },
-        "account_email": {
-          "maxLength": 320,
-          "minLength": 3,
-          "type": "string"
-        },
-        "filename": {
-          "maxLength": 500,
-          "minLength": 1,
-          "type": "string"
-        },
-        "created_at": {
-          "type": "string"
-        },
-        "download_href": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "artifact_id",
-        "report_id",
-        "report_title",
-        "account_email",
-        "filename",
-        "created_at",
-        "download_href"
-      ],
-      "title": "InternalAuditArtifactResponse",
-      "type": "object"
-    },
     "LightweightReadinessIssue": {
       "properties": {
         "code": {
@@ -1785,10 +1723,6 @@
           },
           "type": "array"
         },
-        "section_regeneration_limit": {
-          "minimum": 0,
-          "type": "integer"
-        },
         "can_generate": {
           "type": "boolean"
         },
@@ -1823,7 +1757,6 @@
       },
       "required": [
         "allowed_report_section_ids",
-        "section_regeneration_limit",
         "can_generate",
         "can_regenerate_sections",
         "can_export_word",
@@ -2434,9 +2367,6 @@
           ],
           "type": "string"
         },
-        "created_under_profile_id": {
-          "type": "string"
-        },
         "contract_version": {
           "type": "string"
         },
@@ -2472,7 +2402,6 @@
         "report_profile_id",
         "language",
         "data_classification",
-        "created_under_profile_id",
         "contract_version",
         "status",
         "created_at",
@@ -2593,35 +2522,6 @@
         "materiality"
       ],
       "title": "ResolvedAssessmentTopicResponse",
-      "type": "object"
-    },
-    "RewriteAllowanceResponse": {
-      "additionalProperties": false,
-      "description": "指定报告页面的服务端权威重写额度。",
-      "properties": {
-        "section_key": {
-          "type": "string"
-        },
-        "quota": {
-          "minimum": 0,
-          "type": "integer"
-        },
-        "used": {
-          "minimum": 0,
-          "type": "integer"
-        },
-        "remaining": {
-          "minimum": 0,
-          "type": "integer"
-        }
-      },
-      "required": [
-        "section_key",
-        "quota",
-        "used",
-        "remaining"
-      ],
-      "title": "RewriteAllowanceResponse",
       "type": "object"
     },
     "SectionDisplayTitle": {
@@ -3491,17 +3391,6 @@
       ],
       "default": null
     },
-    "internal_audit_artifacts": {
-      "anyOf": [
-        {
-          "$ref": "#/$defs/InternalAuditArtifactListResponse"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "default": null
-    },
     "put_report_state": {
       "anyOf": [
         {
@@ -3550,17 +3439,6 @@
       "anyOf": [
         {
           "$ref": "#/$defs/StructuredInputConflictResponse"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "default": null
-    },
-    "rewrite_allowance": {
-      "anyOf": [
-        {
-          "$ref": "#/$defs/RewriteAllowanceResponse"
         },
         {
           "type": "null"

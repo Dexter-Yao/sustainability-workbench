@@ -2,17 +2,6 @@
 -- ABOUTME(en): Accounts, reports and scheduling state are initialized by their owning modules.
 
 
-CREATE TABLE account_operator_permissions (
-    account_id UUID_TEXT NOT NULL,
-    permission TEXT NOT NULL,
-    reason TEXT NOT NULL,
-    granted_at UTC_TEXT DEFAULT (utc_now()) NOT NULL,
-    CHECK ((permission = 'internal_audit_reviewer')),
-    CHECK ((length(trim(reason)) > 0)),
-    PRIMARY KEY (account_id, permission),
-    FOREIGN KEY (account_id) REFERENCES accounts(id) ON DELETE CASCADE
-);
-
 CREATE TABLE block_material_decision_materials (
     decision_id UUID_TEXT NOT NULL,
     material_id UUID_TEXT NOT NULL,

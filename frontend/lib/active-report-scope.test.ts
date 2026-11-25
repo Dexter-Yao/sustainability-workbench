@@ -10,7 +10,6 @@ function capabilities(
 ): ReportCapabilitiesResponse {
   return {
     allowed_report_section_ids: ["climate_change", "water_resource_management"],
-    section_regeneration_limit: 0,
     can_generate: true,
     can_regenerate_sections: true,
     can_export_word: true,

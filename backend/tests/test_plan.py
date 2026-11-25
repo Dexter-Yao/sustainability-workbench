@@ -210,12 +210,12 @@ def test_scope_projection_of_planned_report_stays_in_contract():
 
     回归:project_report 曾把非空字段 appendixPackage 经 model_copy 置为 None,
     绕过校验产出违反合同的 plan 响应,新建报告在浏览器端整体不可用。"""
-    from sustainability_desk.accounts.report_execution_scope import execution_scope_for_profile
+    from sustainability_desk.accounts.report_execution_scope import execution_scope_for_package
 
     report = _report_with_topics("dual")
     report.assessmentInput = None
     planned = plan_report(report, package=SSE_PACKAGE)["report"]
-    scope = execution_scope_for_profile("local_single_user@1", knowledge_package=SSE_PACKAGE)
+    scope = execution_scope_for_package(SSE_PACKAGE)
     projected = scope.project_report(planned)
     Report.model_validate(projected.model_dump(mode="json"))
     assert projected.appendixPackage is not None

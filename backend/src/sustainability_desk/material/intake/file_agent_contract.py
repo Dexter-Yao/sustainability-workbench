@@ -54,7 +54,7 @@ class FileMaterialScope(FileAgentContractModel):
     """File Agent 可选择的既有报告 Mapping scope；不是第二套目录。
 
     目录按完整报告定义给出，`within_report_scope` 标记该 scope 是否进入本次报告
-    （受权益范围或重要性评估收窄）。范围外 scope 仍可被资料选择，使资料的真实适用
+    （受报告范围或重要性评估收窄）。范围外 scope 仍可被资料选择，使资料的真实适用
     范围得以记录而不是被判为不相关；Mapping 只对范围内 scope 建任务。默认 True 使
     收窄前持久化的运行上下文保持原语义（当时目录里的每个 scope 都在范围内）。
     """

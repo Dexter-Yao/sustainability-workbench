@@ -19,12 +19,11 @@ from sustainability_desk.persistence.sqlite_db import SQLiteDatabase
 
 from sustainability_desk.persistence.sqlite_accounts import read_account_context
 from sustainability_desk.accounts.service import (
-    AccountEntitlementError,
     AccountNotFoundError,
     effective_report_scope,
     report_capabilities,
 )
-from sustainability_desk.accounts.entitlement_profiles import ReportScopeKind
+from sustainability_desk.accounts.report_execution_scope import ReportScopeKind
 from sustainability_desk.llm.model_registry import resolve_selected_model_id
 from sustainability_desk.accounts.report_execution_scope import EffectiveReportScope
 from sustainability_desk.contract.report_generation import (
@@ -657,23 +656,20 @@ async def _current_generation_scope(
     account_id: UUID,
     report_id: UUID,
 ) -> EffectiveReportScope:
-    """在入队和 worker 提交前按当前 Grant 重新裁决报告生成范围。"""
+    """Resolve the current account and report scope for generation."""
 
     try:
         context = await read_account_context(database, account_id)
         summary = await reports_dal.get_report_summary(database, account_id, report_id)
-    except (AccountNotFoundError, AccountEntitlementError) as error:
-        raise ReportGenerationServiceError("Account 权益状态异常") from error
+    except AccountNotFoundError as error:
+        raise ReportGenerationServiceError("本机账户不可用") from error
     capabilities = report_capabilities(
         context,
-        created_under_profile_id=summary.created_under_profile_id,
         report_profile_id=summary.report_profile_id,
     )
     if not capabilities["can_generate"]:
         raise ReportGenerationServiceError("当前 Account 无权生成该报告")
     return effective_report_scope(
-        context,
-        created_under_profile_id=summary.created_under_profile_id,
         report_profile_id=summary.report_profile_id,
     )
 
@@ -935,7 +931,7 @@ def _apply_layout_asset_placements(
 ) -> None:
     """把识别完成的素材按 scope→承载块映射确定性写入 state.imageBlocks。
 
-    scope 已不在当前报告范围(如权益收窄)的资产正常跳过,不是错误;
+    scope 已不在当前报告范围的资产正常跳过,不是错误;
     records 已按 binding 建立时间排序,块内多图沿用该顺序。
     """
 
@@ -1581,7 +1577,7 @@ class _GenerationInputs:
     """一次生成运行的已解析输入。
 
     把 lease 这一低结构领取记录，在生成开始前解析成携带业务判断的领域对象：
-    权益范围已确定、资料快照已冻结、Mapping 证据已按 block 归集、报告已按范围投影。
+    报告范围已确定、资料快照已冻结、Mapping 证据已按 block 归集、报告已按范围投影。
     下游只消费本对象，不再回头查库或重算范围（Parse-First）。
     """
 
@@ -1696,7 +1692,7 @@ async def _resolve_generation_inputs(
         != lease.expected_block_ids
     ):
         raise generation_dal.ReportGenerationConflictError(
-            "报告权益范围已变化，请基于当前范围重新发起生成"
+            "报告范围已变化，请基于当前范围重新发起生成"
         )
     return _GenerationInputs(
         execution_scope=execution_scope,
@@ -1966,7 +1962,7 @@ async def _run_report_generation(
     if execution_scope.includes_stakeholder_engagement:
         # 利益相关方沟通档案在产品流中由工作台首访落库;headless 首次生成
         # (从未打开工作台)时用同一生产函数落默认档案,否则导出闸的
-        # "议题未分配沟通对象"必然阻断,整轮生成额度被白白烧掉。
+        # "议题未分配沟通对象"必然阻断导出。
         if next_state.stakeholderEngagement is None:
             with open_stage(
                 STAKEHOLDER_RECONCILE_STAGE,
@@ -2034,7 +2030,7 @@ async def _run_report_generation(
     )
     if completion_scope.kind != execution_scope.kind:
         raise generation_dal.ReportGenerationConflictError(
-            "报告权益范围已变化，本次生成不会提交"
+            "报告范围已变化，本次生成不会提交"
         )
     # 交付物与工作台导出共用同一道导出闸：生成后的报告存在阻断级问题时，
     # 正文照常保存（可在工作台修复），但不产出任何客户可见 Word 交付物。

@@ -66,7 +66,6 @@ from sustainability_desk.api.health_router import router as health_router
 from sustainability_desk.api.report_generation_router import (
     router as report_generation_router,
 )
-from sustainability_desk.api.internal_audit_router import router as internal_audit_router
 from sustainability_desk.accounts.local_session import LocalSessions
 from sustainability_desk.api.local_session import LoopbackAddress, install_local_sessions
 from sustainability_desk.api.static_frontend import mount_frontend
@@ -78,13 +77,10 @@ from sustainability_desk.api.structured_input_router import (
     router as structured_input_router,
 )
 from sustainability_desk.accounts.service import (
-    AccountEntitlementError,
     AccountNotFoundError,
     AccountContext,
-    effective_report_profile,
     effective_report_scope,
 )
-from sustainability_desk.accounts.entitlement_profiles import EntitlementProfile
 from sustainability_desk.persistence import reports as reports_dal
 from sustainability_desk.persistence import layout_evidence_assets as layout_asset_dal
 from sustainability_desk.persistence import material_agent_pipeline as pipeline_dal
@@ -93,7 +89,6 @@ from sustainability_desk.persistence.section_generations import (
     GenerationAlreadyRunningError,
     GenerationBatchStatusConflictError,
     GenerationIdempotencyConflictError,
-    GenerationQuotaExceededError,
     GenerationStateConflictError,
     complete_batch,
     fail_batch,
@@ -101,7 +96,6 @@ from sustainability_desk.persistence.section_generations import (
     material_gated_block_ids,
     public_results_from_state,
     reserve_batch,
-    rewrite_allowance,
     section_generation_input_fingerprint,
     unsuccessful_generation_results,
 )
@@ -141,7 +135,6 @@ def include_product_routes(app: FastAPI) -> None:
     app.include_router(reports_router)
     app.include_router(material_router)
     app.include_router(report_generation_router)
-    app.include_router(internal_audit_router)
     app.include_router(structured_input_router)
     app.include_router(structured_input_account_router)
     app.include_router(product_routes)
@@ -217,8 +210,6 @@ async def _stored_export_diagnostics(
     把用户放好的图静默丢掉。
     """
     scope = effective_report_scope(
-        context,
-        created_under_profile_id=summary.created_under_profile_id,
         report_profile_id=summary.report_profile_id,
     )
     # The client never decides which package a report belongs to; the Profile row does.
@@ -450,8 +441,6 @@ async def plan_report_endpoint(
         ):
             raise ContractUpgradeRequiredError
         scope = effective_report_scope(
-            context,
-            created_under_profile_id=report_summary.created_under_profile_id,
             report_profile_id=report_summary.report_profile_id,
         )
         result = plan_report(
@@ -530,14 +519,14 @@ async def export_report(
 
 
 async def _account_context(request: Request, user) -> AccountContext:
-    """从认证主体解析产品 Account；任何映射或 Grant 异常都 fail-closed。"""
+    """Resolve the authenticated account from the local store."""
     database = get_database(request)
     if database is None:
         raise HTTPException(status_code=503, detail="持久化服务未配置")
     try:
         return await read_account_context(database, user.account_id)
-    except (AccountNotFoundError, AccountEntitlementError):
-        raise HTTPException(status_code=403, detail="Account 权益状态异常")
+    except AccountNotFoundError:
+        raise HTTPException(status_code=403, detail="本机账户不可用")
 
 
 async def _account_report_context(
@@ -567,18 +556,8 @@ async def _account_report_context(
     except ValueError as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
     if not bool(context.capabilities().get(capability)):
-        raise HTTPException(status_code=403, detail="当前 Account 权益不允许该操作")
+        raise HTTPException(status_code=403, detail="当前账户无法执行该操作")
     return database, context, summary
-
-
-def _effective_report_profile(
-    context: AccountContext, report: reports_dal.ReportSummary
-) -> EntitlementProfile:
-    """投影该报告当前有效的权益 Profile（跟随当前 Grant）。"""
-    return effective_report_profile(
-        context,
-        created_under_profile_id=report.created_under_profile_id,
-    )
 
 
 async def _generation_pool(request: Request, report_id: UUID, user) -> "object":
@@ -631,7 +610,7 @@ async def _product_generation(
 
 
 class SectionGenerationRequest(BaseModel):
-    """整节生成请求；块清单、批次类型和配额全部由服务端派生。"""
+    """Request a section generation using a saved state sequence and idempotency key."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -659,7 +638,6 @@ def _public_batch_response(
     batch,
     state: dict,
     state_seq: int,
-    allowance,
 ) -> SectionGenerationResponse:
     return SectionGenerationResponse.model_validate({
         "batch_id": str(batch.id),
@@ -673,12 +651,6 @@ def _public_batch_response(
         "company_business_summary": (state.get("fields") or {}).get(
             "company_business_summary"
         ),
-        "allowance": {
-            "quota": allowance.quota,
-            "used": allowance.used,
-            "reserved": allowance.reserved,
-            "remaining": allowance.remaining,
-        },
     })
 
 
@@ -690,7 +662,7 @@ async def generate_section(
     request: Request,
     user: CurrentUser,
 ) -> SectionGenerationResponse:
-    """服务端整节编排：预留额度、并发生成、完整成功后原子写回目标页面。"""
+    """Reserve one active batch and apply its complete result to the saved report."""
     from sustainability_desk.llm.derive import (
         COMPANY_BUSINESS_SUMMARY_KEY,
         company_profile_text,
@@ -707,11 +679,8 @@ async def generate_section(
         # 整节重写只存在于工作台；轻量版关闭工作台后必须在服务端拒绝，而非只靠前端隐藏入口。
         profile_operation="workbench",
     )
-    profile = _effective_report_profile(context, report_summary)
     stored = await reports_dal.get_state(database, context.account_id, report_id)
     scope = effective_report_scope(
-        context,
-        created_under_profile_id=report_summary.created_under_profile_id,
         report_profile_id=report_summary.report_profile_id,
     )
     if stored.contract_version != contract_version(scope.knowledge_package):
@@ -729,7 +698,7 @@ async def generate_section(
         report_section_id is not None
         and report_section_id not in scope.allowed_report_section_ids
     ):
-        raise HTTPException(status_code=403, detail="当前 Account 权益不包含该议题")
+        raise HTTPException(status_code=403, detail="该议题超出报告范围")
     blocks = blocks_for_section(canonical, section_key)
     expected_block_ids = tuple(block.id for block in blocks)
     if not expected_block_ids:
@@ -780,11 +749,8 @@ async def generate_section(
             expected_block_ids=expected_block_ids,
             idempotency_key=req.idempotency_key,
             base_state_seq=req.base_state_seq,
-            regeneration_quota=profile.section_regeneration_limit,
             input_fingerprint=input_fingerprint,
         )
-    except GenerationQuotaExceededError:
-        raise HTTPException(status_code=403, detail="本页重写次数已达上限")
     except GenerationAlreadyRunningError:
         raise HTTPException(status_code=409, detail="本页已有生成任务正在进行")
     except GenerationIdempotencyConflictError:
@@ -798,17 +764,10 @@ async def generate_section(
 
     if batch.replayed:
         replay_state = await reports_dal.get_state(database, context.account_id, report_id)
-        allowance = await rewrite_allowance(
-            database,
-            report_id=report_id,
-            section_key=section_key,
-            quota=profile.section_regeneration_limit,
-        )
         return _public_batch_response(
             batch=batch,
             state=replay_state.state,
             state_seq=replay_state.state_seq,
-            allowance=allowance,
         )
 
     company_summary: str | None = None
@@ -879,17 +838,10 @@ async def generate_section(
         raise HTTPException(status_code=502, detail="本页生成失败，报告未发生修改")
 
     updated = await reports_dal.get_state(database, context.account_id, report_id)
-    allowance = await rewrite_allowance(
-        database,
-        report_id=report_id,
-        section_key=section_key,
-        quota=profile.section_regeneration_limit,
-    )
     return _public_batch_response(
         batch=batch,
         state=updated.state,
         state_seq=new_seq,
-        allowance=allowance,
     )
 
 
@@ -909,7 +861,7 @@ async def section_generation_freshness(
     request: Request,
     user: CurrentUser,
 ) -> SectionGenerationFreshnessResponse:
-    """比较当前模型可见输入与最近成功生成输入；不生成内容且不消耗额度。"""
+    """Compare the current model-visible input with the latest successful generation."""
     database, context, report_summary = await _account_report_context(
         request, report_id, user, capability="can_generate"
     )

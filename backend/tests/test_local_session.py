@@ -148,7 +148,7 @@ def test_configuration_and_protected_routes(local_app) -> None:
     assert account.status_code == 200
     assert account.json()["account"]["id"] == str(owner_id)
     assert account.json()["account"]["email"] is None
-    assert account.json()["entitlement"]["profile_id"] == "local_single_user@1"
+    assert set(account.json()) == {"account", "capabilities"}
     assert account.json()["capabilities"]["can_create_report"] is True
     assert client.put("/api/account/onboarding-seen", headers=credentials).status_code == 403
     assert client.put("/api/account/onboarding-seen", headers=cookie | headers).status_code == 401

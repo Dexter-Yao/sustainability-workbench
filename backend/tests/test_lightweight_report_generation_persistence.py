@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from hashlib import sha256
 from io import BytesIO
+from json import loads
 from uuid import UUID, uuid4
 from zipfile import ZipFile
 
@@ -21,6 +22,7 @@ from sustainability_desk.llm import generate_all as block_harness
 from sustainability_desk.llm.generate_module_titles import GeneratedReportModuleTitle, GeneratedReportModuleTitles
 from sustainability_desk.material.agent_worker import MaterialAgentWorker
 from sustainability_desk.material.intake.storage import MaterialStorageClient
+from sustainability_desk.observability.stage_trace import read_stage_records
 from sustainability_desk.persistence import lightweight_report_generations as runs, reports
 from sustainability_desk.persistence.settings import persistence_settings
 from sustainability_desk.persistence.sqlite_workbench import open_sqlite_workbench
@@ -104,6 +106,22 @@ async def test_local_worker_publishes_and_downloads_verified_docx(database, work
     revision = await read_row(reopened, "SELECT * FROM lightweight_report_revisions WHERE generation_run_id = ?", run["run_id"])
     assert row["status"] == "succeeded", dict(row)
     assert revision["export_blocking_issues"] == "[]", revision["export_blocking_issues"]
+    audit = await runs.read_internal_audit_artifact(reopened, run_id=UUID(run["run_id"]))
+    assert audit is not None
+    assert audit.report_revision_id == UUID(revision["id"])
+    audit_bytes = (persistence_settings().artifact_root / audit.storage_ref).read_bytes()
+    assert sha256(audit_bytes).hexdigest() == audit.content_fingerprint
+    with ZipFile(BytesIO(audit_bytes)) as archive:
+        (trace,) = (
+            entry for entry in loads(archive.read("traces/manifest.json"))["entries"]
+            if entry["stage"] == "generation"
+        )
+        assert trace["parseStatus"] == "verified"
+        assert sha256(archive.read(trace["archivePath"])).hexdigest() == trace["sha256"]
+    trace_root = persistence_settings().data_dir / "observability"
+    (stage_trace,) = trace_root.glob(f"*/{run['run_id']}.stages.jsonl")
+    assert any(record.stageId == "generation.commit" and record.status == "succeeded"
+               for record in read_stage_records(stage_trace))
     new_sessions = LocalSessions(persisted_owner.account_id)
     app = create_local_app(
         database=reopened, address=address, sessions=new_sessions, frontend_root=None, worker=resumed_worker,
@@ -119,12 +137,8 @@ async def test_local_worker_publishes_and_downloads_verified_docx(database, work
         assert delivery["completed_block_count"] == delivery["total_block_count"]
         assert {artifact["kind"] for artifact in delivery["artifacts"]} == {"word", "review"}
         assert delivery["events"][-1]["event_type"] == "artifacts_ready"
-        internal = await read_row(
-            reopened, "SELECT id FROM lightweight_report_artifacts WHERE report_revision_id = ? AND kind = 'internal_audit'",
-            revision["id"],
-        )
-        assert internal is not None
-        private_href = f"{report_url}/{run['run_id']}/artifacts/{internal['id']}/download"
+        assert (await client.get("/api/internal/audit-artifacts", headers=proof)).status_code == 404
+        private_href = f"{report_url}/{run['run_id']}/artifacts/{audit.artifact_id}/download"
         assert (await client.get(private_href, headers=proof)).status_code == 404
         for entry in delivery["artifacts"]:
             href = entry["download_href"]

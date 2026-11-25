@@ -10,15 +10,13 @@ from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from sustainability_desk.persistence.sqlite_db import SQLiteDatabase
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
 from sustainability_desk.persistence.sqlite_accounts import read_account_context
 from sustainability_desk.accounts.service import (
-    AccountEntitlementError,
     AccountNotFoundError,
     CapabilityDeniedError,
-    effective_report_profile,
     report_capabilities,
 )
 from sustainability_desk.api.auth import CurrentUser
@@ -32,7 +30,6 @@ from sustainability_desk.contract.report_api import (
     ReportListResponse,
     ReportStateResponse,
     ReportSummaryResponse,
-    RewriteAllowanceResponse,
     ReportProfileOption,
     ReportProfileOptionsResponse,
 )
@@ -57,7 +54,6 @@ from sustainability_desk.contract.report_values import is_valid_contact_email
 from sustainability_desk.contract.topic_registry import applicability_facts_from_values
 from sustainability_desk.material.intake.storage import MaterialStorageClient, MaterialStorageError
 from sustainability_desk.persistence import reports as reports_dal
-from sustainability_desk.persistence import section_generations
 from sustainability_desk.persistence.db import get_database
 from sustainability_desk.persistence.settings import persistence_settings
 
@@ -105,8 +101,7 @@ def _initial_state(report_type: ReportType, package: KnowledgePackage) -> dict[s
 def report_profile_options() -> ReportProfileOptionsResponse:
     """建报可选的报告配置清单。
 
-    只读产品目录：不含用户数据，也不做权益裁决——能否建仍由 POST /api/reports
-    按账户权益判定。声明在 /{report_id} 之前，否则 "profiles" 会被当作报告 id。
+    只读产品目录，列出可建报的知识包配置。声明在 /{report_id} 之前。
     """
 
     registry = load_report_profile_registry()
@@ -162,7 +157,6 @@ async def create_report(
             raise CapabilityDeniedError("当前仅开放轻量版报告")
         report_profile_id = req.report_profile_id or default_report_profile_id(req.report_type)
         if require_report_profile(report_profile_id).report_type != req.report_type:
-            # A request-shape mismatch (422), not an entitlement decision.
             raise ValueError("报告配置与报告类型不匹配")
         knowledge_package = knowledge_package_for_profile(report_profile_id)
         summary = await reports_dal.create_report(
@@ -171,22 +165,11 @@ async def create_report(
             title=req.title,
             report_type=req.report_type,
             report_profile_id=report_profile_id,
-            # 数据分类是「这份报告里实际是什么数据」的事实断言，不能由账号权益推导。
             # 默认 customer：漏声明时按真实客户处理是安全的一侧。
             data_classification=req.data_classification,
             contract_version=contract_version(knowledge_package),
             initial_state=StoredReportStateV4.model_validate(_initial_state(req.report_type, knowledge_package)),
         )
-    except reports_dal.ActiveReportLimitError as exc:
-        # 名额上限对用户是可自助解决的状态：给稳定 code 供前端引导去删除报告，
-        # 给可行动文案供用户阅读；account_id 只作排查上下文，写日志不进响应体。
-        raise api_error(
-            status_code=403,
-            code="active_report_limit_reached",
-            message=f"活跃报告已达上限（{exc.limit} 份），删除不再需要的报告后可新建",
-            cause=exc,
-            log_context=f"account_id={exc.account_id} scope={exc.scope}",
-        ) from exc
     except CapabilityDeniedError as exc:
         raise api_error(
             status_code=403,
@@ -196,8 +179,8 @@ async def create_report(
         ) from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    except (AccountNotFoundError, AccountEntitlementError):
-        raise HTTPException(status_code=403, detail="Account 权益状态异常")
+    except AccountNotFoundError:
+        raise HTTPException(status_code=403, detail="本机账户不可用")
     return ReportSummaryResponse.model_validate(summary.__dict__)
 
 
@@ -254,42 +237,9 @@ async def get_state(
         "report_profile_id": summary.report_profile_id,
         "capabilities": report_capabilities(
             context,
-            created_under_profile_id=summary.created_under_profile_id,
             report_profile_id=summary.report_profile_id,
         ),
     })
-
-
-@router.get("/{report_id}/rewrite-allowance")
-async def get_rewrite_allowance(
-    report_id: UUID,
-    user: CurrentUser,
-    database: Database,
-    section_key: str = Query(min_length=1, max_length=200),
-) -> RewriteAllowanceResponse:
-    """返回当前报告某章节的服务端权威重写额度。"""
-    try:
-        context = await _account_context(database, user)
-        summary = await reports_dal.get_report_summary(database, context.account_id, report_id)
-    except reports_dal.ReportNotFoundError:
-        raise HTTPException(status_code=404, detail="报告不存在")
-    _require_report_flow(summary)
-    profile = effective_report_profile(
-        context,
-        created_under_profile_id=summary.created_under_profile_id,
-    )
-    allowance = await section_generations.rewrite_allowance(
-        database,
-        report_id=report_id,
-        section_key=section_key,
-        quota=profile.section_regeneration_limit,
-    )
-    return RewriteAllowanceResponse(
-        section_key=section_key,
-        quota=allowance.quota,
-        used=allowance.used,
-        remaining=allowance.remaining,
-    )
 
 
 @router.put("/{report_id}/state")
@@ -412,8 +362,8 @@ def _require_report_flow(summary: reports_dal.ReportSummary) -> None:
 async def _account_context(database: SQLiteDatabase, user):
     try:
         context = await read_account_context(database, user.account_id)
-    except (AccountNotFoundError, AccountEntitlementError):
-        raise HTTPException(status_code=403, detail="Account 权益状态异常")
-    if not context.capabilities()["can_edit_existing"]:
+    except AccountNotFoundError:
+        raise HTTPException(status_code=403, detail="本机账户不可用")
+    if not context.active:
         raise HTTPException(status_code=403, detail="Account 当前不能访问报告")
     return context

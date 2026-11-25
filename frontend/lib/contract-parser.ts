@@ -24,7 +24,6 @@ import type {
   ReportSummaryResponse,
   StructuredInputConflictResponse,
   StructuredInputMutationResponse,
-  InternalAuditArtifactListResponse,
 } from "./report-api.generated";
 import type { StoredReportStateV4 } from "./stored-report-state.generated";
 
@@ -168,10 +167,4 @@ export function parseStructuredInputConflict(
   value: unknown,
 ): StructuredInputConflictResponse {
   return parseReportApiField("structured_input_conflict", value);
-}
-
-export function parseInternalAuditArtifacts(
-  value: unknown,
-): InternalAuditArtifactListResponse {
-  return parseReportApiField("internal_audit_artifacts", value);
 }

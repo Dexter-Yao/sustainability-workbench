@@ -35,11 +35,10 @@ async def test_concurrent_open_provisions_one_account_and_keeps_owned_reports(tm
 
     reopened, account = await sqlite_workbench.open_sqlite_workbench(path)
     assert account.account_id == owner.account_id
-    assert account.grant_id == owner.grant_id
     assert (await sqlite_reports.get_state(reopened, account.account_id, report.id)).state_seq == 1
 
 
-@pytest.mark.parametrize(("application_id", "user_version"), [(0, 0), (0x53555354, 1)], ids=["foreign", "partial"])
+@pytest.mark.parametrize(("application_id", "user_version"), [(0, 0), (0x53555354, 1), (0x53555354, 2)], ids=["foreign", "partial", "prior"])
 async def test_open_leaves_unsupported_database_intact(tmp_path: Path, application_id: int, user_version: int) -> None:
     path = tmp_path / "existing.sqlite3"
     with closing(sqlite3.connect(path)) as connection, connection:

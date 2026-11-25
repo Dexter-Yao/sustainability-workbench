@@ -925,7 +925,7 @@ dev 报错，各页不手写 opacity。已保存值在禁用态下照常回显�
   左侧 3px 语义色竖规 + `border-radius: 0 12px 12px 0` + `padding: 16px 18px`。轻量版须明确标注
   「不阻断本次生成」或「阻断生成」；回答产生用户声明并触发受影响范围更新，不把回答伪装成原文件证据。
 - **保存失败**：自动保存失败不得清空或覆盖本地编辑；全局外壳显示可操作的错误提示与“重试保存”。站内路由切换不得重新加载同一报告并覆盖防抖窗口内的编辑，只有认证、报告 ID 或合同生命周期变化才触发整份状态恢复。
-- **正文新鲜度**：生成输入变化后保留现有正文并显示“输入已变化”；不得自动重写或消耗额度。用户显式成功重写后才恢复“与当前输入一致”，失败重写不改变正文或计数。
+- **正文新鲜度**：生成输入变化后保留现有正文并显示“输入已变化”；由用户发起重写并在成功后恢复“与当前输入一致”。
 - **资料错误与澄清卡**：失败信息必须包含文件、失败阶段、领域原因和下一步操作，不直接展示
   `Failed to fetch`、`Connection error` 等浏览器或 Provider 原始错误；原始详情只进入受控观测。
   澄清优先给出可选项，并保留自由文本回答。普通移出必须说明“文件不再用于新报告，但旧版本仍可
@@ -975,7 +975,7 @@ dev 报错，各页不手写 opacity。已保存值在禁用态下照常回显�
 
 ### 5.4 生成与标题语义
 
-- AI 入口是服务端整节生成；用户更新输入后可在权益额度内重新生成整节，不能绕过账本调用单块、单行或整表模型接口。
+- AI 入口是服务端整节生成；用户更新输入后可重新生成整节，不能绕过账本调用单块、单行或整表模型接口。
 - 生成结果直接成为当前可编辑版本并自动保存；不增加人工“采纳”操作。
 - 左侧导航始终显示稳定 `Section.title`。正文预览、Word 与审阅 artifact 显示动态标题；H2/H3 固定不可编辑；H1/H4 的「编辑标题」与「保留当前标题」两项处理在导出前检查抽屉内按 `stale_display_title` 逐项提供（正文页标题旁的直接编辑入口仍随旧工作台退场，未恢复）。
 - 动态标题过期时阻断正式导出。用户可重新生成、编辑标题，或选择“保留当前标题”按当前正文指纹重新确认；Planner、保存和导出不得隐式调用模型。
@@ -1063,8 +1063,8 @@ AI 作为评审者产**只读批注**（缺失/不一致/疑似编造数字/披�
 命名同时 human-readable（中文名）与 agent-readable（key/路由，源自代码路由），三者一一对应、不漂移。
 
 - **认证页面形态**：本机启动授权页使用 AccountAccessFrame。居中单列仅展示打开进度、授权状态或重开指引；成功后恢复最近报告。
-- **权益与入口**：前端以 `GET /api/account` 与每份 Report 的 capabilities 决定入口，不按权益名硬编码分支；生成区禁用原因必须如实陈述真实原因（权益状态、达上限、资料处理中），不得回退为「生成前还需完成必填信息」一类误导文案。
-- **报告类型**：建报只提交产品实体 `report_type=lightweight`（默认 Profile `sse_zh_hans@1`）。报告内容中的 `disclosureProfile.disclosureDetailLevel` 属于内容裁剪配置，不得作为权益或产品类型真相源。
+- **账户与入口**：前端以 `GET /api/account` 和报告的 capabilities 决定入口。生成区按账户可用性、资料处理进度或必填项给出对应的禁用原因。
+- **报告类型**：建报只提交产品实体 `report_type=lightweight`（默认 Profile `sse_zh_hans@1`）。报告内容中的 `disclosureProfile.disclosureDetailLevel` 属于内容裁剪配置，由建报时选择的报告配置决定产品类型。
 - **报告正文页寻址**：所有报告节点都是 `Section`，统一以页内锚点 `/reports/document#section-<Section.key>` 定位；H1 用 `reportModuleId`，H2 用 `reportSectionId`，不通过字符串相等推断实体类型。标题元素携带 `data-section-key`，块容器携带 `data-block-id`，问题跳转与目录高亮都据此定位。
 - **资料与运行状态必须可读可操作**：文件关系使用 `active | removed | superseded`；Agent 与生成任务使用
   `queued → running → succeeded | needs_attention | failed | superseded`。每个状态同时提供中文文字、处理
@@ -1250,4 +1250,4 @@ worker 领取（`persistence/lightweight_report_generations.py` 的 `worker_id` 
 视觉层不改后端写入路径、状态机与 Schema 语义，只消费既有投影：`preparation`（区域状态、
 阻断项、`report_state_seq`）、`capabilities`、`intake`、`report_generation`、`block_provenance`（报告正文页溯源面板，稳定 code + 代码侧文案）。视觉层需要的服务端
 事实一律以只读投影增补（如 `account.onboarding_seen[]`（§6.1）、批次级 `phase` 与文件级
-`parse_status`（§7.3）、生成区的剩余额度提示、资料状态文案（§7.1）），前端不自行推断。
+`parse_status`（§7.3）、资料状态文案（§7.1）），前端不自行推断。

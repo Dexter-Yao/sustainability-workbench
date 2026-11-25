@@ -13,7 +13,6 @@ from sustainability_desk.persistence.sqlite_db import SQLiteDatabase
 
 from sustainability_desk.persistence.sqlite_accounts import read_account_context
 from sustainability_desk.accounts.service import (
-    AccountEntitlementError,
     AccountNotFoundError,
     effective_report_scope,
 )
@@ -271,13 +270,11 @@ async def load_report_block_provenance(
     if run.status != "succeeded" or run.result_revision_id is None:
         raise BlockProvenanceServiceError("只能为成功完成的生成运行装配溯源")
     try:
-        context = await read_account_context(database, account_id)
+        await read_account_context(database, account_id)
         summary = await reports_dal.get_report_summary(database, account_id, report_id)
-    except (AccountNotFoundError, AccountEntitlementError) as error:
-        raise BlockProvenanceServiceError("Account 权益状态异常") from error
+    except AccountNotFoundError as error:
+        raise BlockProvenanceServiceError("本机账户不可用") from error
     scope = effective_report_scope(
-        context,
-        created_under_profile_id=summary.created_under_profile_id,
         report_profile_id=summary.report_profile_id,
     )
     revision = await generation_dal.revision_state(

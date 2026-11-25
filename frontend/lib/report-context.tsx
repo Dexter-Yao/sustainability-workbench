@@ -22,8 +22,8 @@ export interface ReportDocumentActions {
   /**
    * 重写整节（服务端整节生成）。
    *
-   * 省略即不渲染入口——权益不含该能力、或页面处于只读场景时都不应出现按钮。
-   * 额度、进行中批次与资料门禁一律由服务端裁定，客户端不预判。
+   * 省略即不渲染入口——账户无权使用该操作、或页面处于只读场景时都不应出现按钮。
+   * 进行中批次与资料门禁一律由服务端裁定，客户端不预判。
    */
   regenerateSection?: (sectionKey: string) => void;
   cancelEdit: () => void;

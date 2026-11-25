@@ -248,9 +248,9 @@ def diagnose(
 ) -> Diagnostics:
     """报告可导出性诊断（确定性、无 LLM）：聚合必填/要点/未审/表行 gate/残留为统一 issue 列表。
 
-    范围语义由调用方声明，诊断自身不推断权益。**持有执行范围的调用一律走
+    范围语义由调用方声明，诊断自身不推断范围。**持有执行范围的调用一律走
     `diagnose_in_scope()`**，它从 `EffectiveReportScope` 唯一投影这些参数，保证 API 与
-    生成 worker 两条路径的导出闸口径同源；本函数的散开参数只服务于不涉及权益的单元测试。
+    生成 worker 两条路径的导出闸口径同源；本函数的散开参数只服务于不需要范围投影的单元测试。
     """
     report = apply_stakeholder_engagement_projection(report)
     report = apply_quantitative_metrics_table_projection(report)

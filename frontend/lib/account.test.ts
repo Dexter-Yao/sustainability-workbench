@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 // ABOUTME: 产品账户 API 合同测试：当前账户读取与引导已读写入的传输失败与鉴权头。
-// ABOUTME: 浏览器只带 bearer token 调后端；不从 Auth metadata 推断权益。
+// ABOUTME: The launcher session protects account API requests.
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 

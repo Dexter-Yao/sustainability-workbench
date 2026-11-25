@@ -1,6 +1,6 @@
 # ABOUTME: 导出闸范围语义回归——诊断按执行范围声明语义，能力表与诊断投影单源。
 # ABOUTME: 覆盖:完整范围默认沟通框架放行;能力表逐项钉住;范围外资料说明措辞;唯一构造点。
-from sustainability_desk.accounts.report_execution_scope import execution_scope_for_profile
+from sustainability_desk.accounts.report_execution_scope import execution_scope_for_package
 from sustainability_desk.contract.report_revision import build_report_revision
 from sustainability_desk.diagnostics import diagnose
 from local_e2e_fixture import (
@@ -31,7 +31,7 @@ def test_scope_capability_table_covers_every_scope_kind() -> None:
     """新增 ReportScopeKind 却忘记登记能力时，派生必须当场失败而非静默退化。"""
     import typing
 
-    from sustainability_desk.accounts.entitlement_profiles import ReportScopeKind
+    from sustainability_desk.accounts.report_execution_scope import ReportScopeKind
     from sustainability_desk.accounts.report_execution_scope import _SCOPE_CAPABILITIES
 
     assert set(typing.get_args(ReportScopeKind)) == set(_SCOPE_CAPABILITIES)
@@ -39,7 +39,7 @@ def test_scope_capability_table_covers_every_scope_kind() -> None:
 
 def test_scope_capabilities_match_full_simplified_semantics() -> None:
     """能力取值是范围语义的可执行声明；搭反一处即改变生产行为，此处逐项钉住。"""
-    full = execution_scope_for_profile("local_single_user@1", knowledge_package=SSE_PACKAGE)
+    full = execution_scope_for_package(SSE_PACKAGE)
 
     assert full.kind == "full_simplified"
     assert full.collects_materiality_assessment
@@ -86,7 +86,7 @@ def test_outside_scope_notice_never_promises_material_carryover() -> None:
 
 def test_diagnostics_scope_is_single_source_for_both_export_gates() -> None:
     """API 与生成 worker 的导出闸口径必须同源——两侧都读同一投影，不各自翻译。"""
-    scope = execution_scope_for_profile("local_single_user@1", knowledge_package=SSE_PACKAGE)
+    scope = execution_scope_for_package(SSE_PACKAGE)
     projected = scope.diagnostics_scope()
     assert projected.include_assessment == scope.includes_materiality_assessment
     assert (
@@ -124,7 +124,7 @@ def test_projection_defaults_missing_metrics_to_not_collected() -> None:
     """
     from sustainability_desk.contract.models import QuantitativeMetricsMeta
 
-    scope = execution_scope_for_profile("local_single_user@1", knowledge_package=SSE_PACKAGE)
+    scope = execution_scope_for_package(SSE_PACKAGE)
     state = synthesize_stored_report_state(load_local_e2e_fixture_recipe())
     # 清空用户已填指标，模拟从未打开定量页的用户。
     state = state.model_copy(
@@ -157,7 +157,6 @@ def test_materiality_switches_are_the_conjunction_of_scope_and_package() -> None
     def scope_for(regime: str):
         manifest = SSE_PACKAGE.manifest.model_copy(update={"materiality_regime": regime})
         return build_execution_scope(
-            profile_id="sse_zh_hans@1",
             kind="full_simplified",
             knowledge_package=SSE_PACKAGE.model_copy(update={"manifest": manifest}),
             allowed_report_section_ids=frozenset(),

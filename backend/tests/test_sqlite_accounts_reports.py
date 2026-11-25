@@ -14,7 +14,6 @@ import pytest
 
 from knowledge_package_fixtures import SSE_PACKAGE, SSE_REPORT_PROFILE_ID
 from sustainability_desk.accounts.service import (
-    AccountEntitlementError,
     CapabilityDeniedError,
 )
 from sustainability_desk.contract.contract_version import contract_version
@@ -23,7 +22,6 @@ from sustainability_desk.contract.stored_report_state import StoredReportStateV4
 from sustainability_desk.persistence import sqlite_accounts as accounts
 from sustainability_desk.persistence import reports
 from sustainability_desk.persistence.reports import (
-    ActiveReportLimitError,
     ReportNotFoundError,
     ReportProfileMismatchError,
     ReportSummary,
@@ -81,11 +79,8 @@ async def test_empty_database_bootstraps_one_owner_and_reopens_a_report(
         accounts.ensure_local_owner(database), accounts.ensure_local_owner(database)
     )
     assert owner.account_id == parallel_owner.account_id
-    assert owner.grant_id == parallel_owner.grant_id
     assert owner.api_projection()["account"]["email"] is None
-    assert owner.profile_id == "local_single_user@1"
     assert owner.capabilities()["can_create_report"] is True
-    assert owner.capabilities()["active_report_limit"] == 20
 
     assert await accounts.set_onboarding_seen(
         database, owner.account_id, ["sources", "start", "start"]
@@ -95,7 +90,6 @@ async def test_empty_database_bootstraps_one_owner_and_reopens_a_report(
     await reopened.write(_initialize)
     restored = await accounts.ensure_local_owner(reopened)
     assert restored.account_id == owner.account_id
-    assert restored.grant_id == owner.grant_id
     assert restored.onboarding_seen == ("sources", "start")
     assert await reports.list_reports(reopened, owner.account_id) == [summary]
 
@@ -113,7 +107,6 @@ async def test_empty_database_bootstraps_one_owner_and_reopens_a_report(
             "report_created",
             {
                 "contractVersion": summary.contract_version,
-                "profileId": "local_single_user@1",
                 "reportType": "lightweight",
                 "reportProfileId": SSE_REPORT_PROFILE_ID,
                 "dataClassification": "synthetic",
@@ -134,10 +127,6 @@ async def test_a_different_valid_account_cannot_access_or_archive_the_report(
         connection.execute(
             "INSERT INTO accounts (id, registered_at, last_active_at) VALUES (?, ?, ?)",
             (str(other_id), started, started),
-        )
-        connection.execute(
-            "INSERT INTO account_entitlement_grants (id, account_id, profile_id, starts_at) VALUES (?, ?, ?, ?)",
-            (str(uuid4()), str(other_id), owner.profile_id, started),
         )
 
     await database.write(seed_other)
@@ -341,91 +330,32 @@ async def test_reads_reject_a_stored_state_outside_the_v4_contract(
         await reports.get_state(database, owner.account_id, summary.id)
 
 
-async def test_expired_and_missing_grants_preserve_existing_entitlement_rules(
+async def test_suspended_account_can_read_its_report_but_cannot_create_or_edit(
     database: SQLiteDatabase,
 ) -> None:
     owner = await accounts.ensure_local_owner(database)
     summary = await _create_report(database, owner.account_id)
 
-    def expire_grant(connection: sqlite3.Connection) -> None:
-        connection.execute(
-            "UPDATE account_entitlement_grants SET starts_at = ?, ends_at = ? WHERE id = ?",
-            (
-                "2020-01-01T00:00:00.000000+00:00",
-                "2020-01-02T00:00:00.000000+00:00",
-                str(owner.grant_id),
-            ),
-        )
+    def suspend(connection: sqlite3.Connection) -> None:
+        connection.execute("UPDATE accounts SET status = 'suspended' WHERE id = ?", (str(owner.account_id),))
 
-    await database.write(expire_grant)
-    restored = await accounts.ensure_local_owner(database)
-    assert restored.expired and restored.can_edit_existing
-    assert (
-        await reports.put_state(
-            database, owner.account_id, summary.id, {"version": 4}, 1
-        )
-        == 2
-    )
+    await database.write(suspend)
+    assert [item.id for item in await reports.list_reports(database, owner.account_id)] == [summary.id]
+    assert (await reports.get_state(database, owner.account_id, summary.id)).state_seq == 1
+
+    with pytest.raises(CapabilityDeniedError):
+        await reports.put_state(database, owner.account_id, summary.id, {"version": 4}, 1)
     with pytest.raises(CapabilityDeniedError):
         await _create_report(database, owner.account_id)
 
-    def end_grant(connection: sqlite3.Connection) -> None:
-        connection.execute(
-            "UPDATE account_entitlement_grants SET ended_at = ends_at WHERE id = ?",
-            (str(owner.grant_id),),
-        )
 
-    await database.write(end_grant)
-    with pytest.raises(AccountEntitlementError):
-        await accounts.ensure_local_owner(database)
-    with pytest.raises(AccountEntitlementError):
-        await reports.get_state(database, owner.account_id, summary.id)
-
-
-@pytest.mark.parametrize(
-    ("status", "starts_at"),
-    [("suspended", "2020-01-01T00:00:00.000000+00:00"), ("active", "2999-01-01T00:00:00.000000+00:00")],
-)
-async def test_edit_restriction_does_not_remove_owned_report_read_access(
-    database: SQLiteDatabase, status: str, starts_at: str
-) -> None:
+async def test_concurrent_creates_each_commit_a_distinct_report(database: SQLiteDatabase) -> None:
     owner = await accounts.ensure_local_owner(database)
-    summary = await _create_report(database, owner.account_id)
-
-    def restrict_edits(connection: sqlite3.Connection) -> None:
-        connection.execute("UPDATE accounts SET status = ? WHERE id = ?", (status, str(owner.account_id)))
-        connection.execute(
-            "UPDATE account_entitlement_grants SET starts_at = ? WHERE id = ?",
-            (starts_at, str(owner.grant_id)),
-        )
-
-    await database.write(restrict_edits)
-    assert [item.id for item in await reports.list_reports(database, owner.account_id)] == [summary.id]
-    assert (await database.read(partial(reports.read_report_summary, account_id=owner.account_id, report_id=summary.id))).id == summary.id
-    assert (await reports.get_state(database, owner.account_id, summary.id)).state_seq == 1
-    with pytest.raises(CapabilityDeniedError):
-        await reports.put_state(database, owner.account_id, summary.id, {"version": 4}, 1)
-
-
-async def test_competing_creates_cannot_exceed_active_report_limit(
-    database: SQLiteDatabase,
-) -> None:
-    owner = await accounts.ensure_local_owner(database)
-    initial = [await _create_report(database, owner.account_id) for _ in range(19)]
-    results = await asyncio.gather(
+    first, second = await asyncio.gather(
         _create_report(database, owner.account_id),
         _create_report(database, owner.account_id),
-        return_exceptions=True,
     )
-    assert sum(isinstance(result, ReportSummary) for result in results) == 1
-    assert sum(isinstance(result, ActiveReportLimitError) for result in results) == 1
 
-    await database.write(
-        partial(
-            reports.mark_report_archived, account_id=owner.account_id, report_id=initial[0].id
-        )
-    )
-    await _create_report(database, owner.account_id)
-    assert [
-        item.status for item in await reports.list_reports(database, owner.account_id)
-    ] == ["active"] * 20 + ["archived"]
+    await database.write(partial(reports.mark_report_archived, account_id=owner.account_id, report_id=first.id))
+    found = {item.id: item.status for item in await reports.list_reports(database, owner.account_id)}
+    assert found == {first.id: "archived", second.id: "active"}

@@ -165,7 +165,7 @@ export function ReportDocumentPage() {
     return edited;
   }, [provenance, report, editLog]);
 
-  // 整节重写：服务端重新裁定门禁（额度 403、进行中 409、资料门禁 422），客户端不预判。
+  // 整节重写：服务端重新裁定门禁（进行中 409、资料门禁 422），客户端不预判。
   // 成功后**重取权威 state 再整体应用**，不用局部 updater——服务端本次改了正文、
   // 章节标题与业务摘要等多个字段，而 applyServerReportUpdate 的局部回放对
   // 非服务端拥有字段（如 sectionTitles）只有这一道防线，逐个回放漏一个就静默丢数据。
@@ -238,7 +238,7 @@ export function ReportDocumentPage() {
         setReport((current) => applyEdit(current, edit));
         setEditLog(commitEdit(editLogRef.current, edit));
       },
-      // 权益不含整节重写时不提供该动作——按钮随之不渲染（HeadingBlock 按是否传入判断）。
+      // 账户无法执行整节重写时不提供该动作——按钮随之不渲染（HeadingBlock 按是否传入判断）。
       regenerateSection: activeReportScope(activeReportCapabilities).canRegenerateSections
         ? handleRegenerateSection
         : undefined,

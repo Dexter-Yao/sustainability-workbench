@@ -22,7 +22,6 @@ from sustainability_desk.contract.report_profiles import (
     ReportProfileOperationError,
     assert_report_profile_operation,
 )
-from sustainability_desk.persistence import reports as reports_dal
 from sustainability_desk.persistence.db import get_database
 
 
@@ -91,17 +90,6 @@ def test_report_profile_error_keeps_profile_id_out_of_message() -> None:
     assert_clean_user_message(str(error), context="ReportProfileOperationError")
 
 
-def test_active_report_limit_error_keeps_account_id_out_of_detail() -> None:
-    """根源断言：account_id 不得成为用户可见文案。"""
-
-    account_id = str(uuid4())
-    error = reports_dal.ActiveReportLimitError(account_id, limit=1, scope="full_simplified")
-
-    assert error.account_id == account_id
-    assert error.limit == 1
-    assert str(error) != account_id
-
-
 async def test_request_validation_error_keeps_user_input_out_of_response() -> None:
     """请求体校验失败走 ApiErrorDetail，不回显用户提交的值与服务端字段路径。
 
@@ -152,14 +140,14 @@ def test_api_error_builds_typed_detail_without_internal_context() -> None:
     account_id = str(uuid4())
     exc = api_error(
         status_code=403,
-        code="active_report_limit_reached",
-        message="活跃报告已达上限（1 份），删除不再需要的报告后可新建",
+        code="capability_denied",
+        message="当前账户无法执行该操作。",
         log_context=f"account_id={account_id}",
     )
 
     assert exc.status_code == 403
     detail = ApiErrorDetail.model_validate(exc.detail)
-    assert detail.code == "active_report_limit_reached"
+    assert detail.code == "capability_denied"
     assert_clean_user_message(detail.message, context="api_error")
     assert account_id not in str(exc.detail)
 
@@ -244,33 +232,23 @@ def principal(workbench):
     return owner, owner
 
 
-async def test_active_report_limit_response_is_actionable_and_carries_code(
-    database, principal
-) -> None:
-    """名额上限的 403 必须给出可行动说明，并携带前端可判定的 code。"""
-
-    subject, account_id = principal
+async def test_local_account_can_create_the_twenty_first_active_report(database, principal) -> None:
+    subject, _ = principal
     app.dependency_overrides[get_database] = lambda: database
     app.dependency_overrides[current_user] = lambda: AuthenticatedUser(account_id=subject)
     try:
-        transport = ASGITransport(app=app)
-        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
-            for index in range(20):
-                created = await client.post(
-                    "/api/reports", json={"title": f"名额内报告 {index}"}
-                )
-                assert created.status_code == 201
-
-            second = await client.post("/api/reports", json={"title": "超出名额报告"})
-            assert second.status_code == 403
-
-            payload = second.json()
-            messages = user_messages(payload)
-            assert messages, f"错误响应没有可显示的用户文案：{payload!r}"
-            for message in messages:
-                assert_clean_user_message(message, context="POST /api/reports 403")
-                assert "上限" in message and "删除" in message
-            assert str(account_id) not in str(payload)
+        async with httpx.AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            created_ids = set()
+            for index in range(21):
+                created = await client.post("/api/reports", json={
+                    "title": f"合成验收报告 {index + 1}", "data_classification": "synthetic",
+                })
+                assert created.status_code == 201, created.text
+                created_ids.add(created.json()["id"])
+            result = await client.get("/api/reports")
+            assert result.status_code == 200
+            assert {item["id"] for item in result.json()["reports"]} == created_ids
+            assert len(created_ids) == 21
     finally:
         app.dependency_overrides.clear()
 

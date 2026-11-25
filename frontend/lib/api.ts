@@ -65,18 +65,6 @@ export async function fetchPromptConfig(): Promise<PromptConfig> {
   return (await res.json()) as PromptConfig;
 }
 
-/** 受保护业务请求必须携带访问令牌；本地开发也不得绕过真实 Auth 边界。 */
-/** 生成端点 403 = 权益受限（配额耗尽/范围不含该议题），携带业务可读信息。 */
-export class EntitlementError extends Error {
-  readonly code: string;
-
-  constructor(message: string, code: string) {
-    super(message);
-    this.name = "EntitlementError";
-    this.code = code;
-  }
-}
-
 /** 已钉住报告的契约与当前运行时契约不一致，必须显式升级后才能继续编辑。 */
 export class ContractUpgradeRequiredError extends Error {
   readonly code: string;
@@ -86,14 +74,6 @@ export class ContractUpgradeRequiredError extends Error {
     this.name = "ContractUpgradeRequiredError";
     this.code = code;
   }
-}
-
-async function entitlementAwareError(res: Response, fallback: string): Promise<Error> {
-  const apiError = await parseErrorResponse(res, fallback);
-  if (res.status === 403) {
-    return new EntitlementError(apiError.message, apiError.code);
-  }
-  return apiError;
 }
 
 export interface PutAssessmentInput {
@@ -411,7 +391,7 @@ export async function exportReport(report: Report, reportId: string): Promise<Bl
     err.issues = data.detail?.issues ?? [];
     throw err;
   }
-  if (!res.ok) throw await entitlementAwareError(res, "导出失败");
+  if (!res.ok) throw await parseErrorResponse(res, "导出失败");
   return res.blob();
 }
 

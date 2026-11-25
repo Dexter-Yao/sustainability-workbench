@@ -15,7 +15,6 @@ from fastapi.responses import JSONResponse, Response
 from sustainability_desk.contract.product_name import workbook_content_disposition
 from sustainability_desk.persistence.sqlite_accounts import read_account_context
 from sustainability_desk.accounts.service import (
-    AccountEntitlementError,
     AccountNotFoundError,
     effective_report_scope,
 )
@@ -31,7 +30,6 @@ from sustainability_desk.contract.report_api import (
     StructuredInputPreconditionResponse,
 )
 from sustainability_desk.contract.structured_inputs import StructuredInputWorkbookError
-from sustainability_desk.accounts.report_execution_scope import execution_scope_kind_for_profile
 from sustainability_desk.contract.report_profiles import (
     DEFAULT_CUSTOMER_REPORT_TYPE,
     default_report_profile_id,
@@ -72,15 +70,15 @@ async def _service(
 ) -> StructuredInputService:
     try:
         context = await read_account_context(database, user.account_id)
-    except (AccountNotFoundError, AccountEntitlementError):
+    except AccountNotFoundError:
         raise HTTPException(
             status_code=403,
             detail={
                 "code": "account_access_denied",
-                "message": "Account 权益状态异常。",
+                "message": "本机账户不可用。",
             },
         ) from None
-    if not context.capabilities()["can_edit_existing"]:
+    if not context.active:
         raise HTTPException(
             status_code=403,
             detail={
@@ -102,8 +100,6 @@ async def _service(
         account_id=context.account_id,
         report_id=report_id,
         execution_scope=effective_report_scope(
-            context,
-            created_under_profile_id=summary.created_under_profile_id,
             report_profile_id=summary.report_profile_id,
         ),
         knowledge_package=knowledge_package_for_profile(summary.report_profile_id),
@@ -502,23 +498,15 @@ async def get_unified_workbook_blank_template(
     """账户级空白统一填报工作簿：不绑定报告；导入时任选目标报告并按覆盖语义写入。"""
 
     try:
-        context = await read_account_context(database, user.account_id)
-    except (AccountNotFoundError, AccountEntitlementError):
+        await read_account_context(database, user.account_id)
+    except AccountNotFoundError:
         raise HTTPException(
             status_code=403,
             detail={
                 "code": "account_access_denied",
-                "message": "Account 权益状态异常。",
+                "message": "本机账户不可用。",
             },
         ) from None
-    if execution_scope_kind_for_profile(context.profile_id) != "full_simplified":
-        raise HTTPException(
-            status_code=403,
-            detail={
-                "code": "unified_workbook_not_available",
-                "message": "当前账户范围不提供统一填报工作簿。",
-            },
-        )
     # The account-level blank master follows the default package new reports are created on.
     content = await asyncio.to_thread(
         blank_unified_workbook_template,

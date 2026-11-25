@@ -1,7 +1,7 @@
 # ABOUTME: 记录一次逻辑模型调用实际进入 HTTP transport 前的发送尝试数。
-# ABOUTME: 计数通过 ContextVar 绑定 run_agent，跨并发任务隔离且不拥有调用配额语义。
+# ABOUTME: 计数通过 ContextVar 绑定 run_agent，跨并发任务隔离。
 # ABOUTME(en): Records how many send attempts one logical model call made before entering the HTTP transport.
-# ABOUTME(en): The counter binds to run_agent via a ContextVar, isolated across tasks, owning no call-quota semantics.
+# ABOUTME(en): The counter binds to run_agent via a ContextVar, isolated across tasks.
 from __future__ import annotations
 
 from collections.abc import Iterator

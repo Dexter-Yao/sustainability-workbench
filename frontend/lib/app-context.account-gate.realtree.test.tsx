@@ -38,16 +38,8 @@ const accountSnapshot = {
     registered_at: "2026-01-01T00:00:00Z",
     last_active_at: null,
   },
-  entitlement: {
-    grant_id: "grant-1",
-    profile_id: "local_single_user@1",
-    starts_at: "2026-01-01T00:00:00Z",
-    ends_at: null,
-    expired: false,
-  },
   capabilities: {
     allowed_report_section_ids: [],
-    section_regeneration_limit: 0,
     can_create_report: true,
     can_generate: true,
     can_regenerate_sections: true,

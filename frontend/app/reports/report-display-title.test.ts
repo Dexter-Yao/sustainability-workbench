@@ -15,7 +15,6 @@ function summary(overrides: Partial<ReportSummary>): ReportSummary {
     report_type: "lightweight",
     report_profile_id: "lightweight@1",
     data_classification: "customer",
-    created_under_profile_id: "lightweight@1",
     contract_version: "contract-test@1",
     status: "active",
     created_at: "2026-08-04T02:00:00+08:00",

@@ -1,13 +1,12 @@
-# ABOUTME: 从 Report 创建合同和当前权益派生单份报告的唯一执行范围。
+# ABOUTME: 从报告配置和知识包派生单份报告的执行范围。
 # ABOUTME: 此模块只投影已授权的输入、资料、生成与交付边界，不新增平行权限或报告状态事实。
-# ABOUTME(en): Derives one report's single execution scope from its creation contract and current entitlement.
+# ABOUTME(en): Derives one report's single execution scope from its registered knowledge package.
 # ABOUTME(en): Only projects authorized input, material, generation and delivery bounds; no parallel permissions.
 from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import Iterable, Literal
 
-from sustainability_desk.accounts.entitlement_profiles import ReportScopeKind, require_profile
 from sustainability_desk.contract.models import (
     AppendixPackage,
     QuantitativeMetricDraft,
@@ -18,7 +17,7 @@ from sustainability_desk.contract.knowledge_packages import KnowledgePackage
 from sustainability_desk.contract.topic_registry import all_report_sections
 from sustainability_desk.quantitative_metrics import all_quantitative_metrics
 
-# 词汇 owner 是 accounts/entitlement_profiles.py 的 ReportScopeKind；此处仅转发以保持既有导入路径。
+ReportScopeKind = Literal["full_simplified"]
 
 
 @dataclass(frozen=True)
@@ -34,11 +33,10 @@ class EffectiveReportScope:
     """一份 Report 当前可执行产品范围的不可变投影。
 
     能力以**声明式字段**承载，不让下游从 `kind` 反推：范围语义在
-    `execution_scope_for_profile()` 一处解析完成，消费端只读字段。新增受限范围
+    `execution_scope_for_package()` 一处解析完成，消费端只读字段。新增受限范围
     （英文版、定制章节集）时只需在派生处给值，不必再到各调用点补分支。
     """
 
-    profile_id: str
     kind: ReportScopeKind
     # The knowledge package the report is built from; every catalog the scope exposes is drawn from it.
     knowledge_package: KnowledgePackage
@@ -215,7 +213,6 @@ _SCOPE_CAPABILITIES: dict[ReportScopeKind, _ScopeCapabilities] = {
 
 def build_execution_scope(
     *,
-    profile_id: str,
     kind: ReportScopeKind,
     knowledge_package: KnowledgePackage,
     allowed_report_section_ids: frozenset[str],
@@ -231,7 +228,7 @@ def build_execution_scope(
 
     重要性评分的两个开关是能力表与知识包的**合取**：能力表说这个执行范围允不允许，
     知识包的 `materiality_regime` 说这套准则要不要。二者语义不同、不可互相替代——
-    权益放开不会让一套本就不评分的准则长出评分页，准则要求评分也不能越过范围限制。
+    评分入口与评分内容仍分别由各自的范围字段决定。
     """
 
     capabilities = _SCOPE_CAPABILITIES[kind]
@@ -239,7 +236,6 @@ def build_execution_scope(
     # 因此既不收集也不写入；其余三型都评分，只是轴数不同（见 MaterialityRegime）。
     package_scores_materiality = knowledge_package.manifest.materiality_regime != "applicability"
     return EffectiveReportScope(
-        profile_id=profile_id,
         kind=kind,
         knowledge_package=knowledge_package,
         allowed_report_section_ids=allowed_report_section_ids,
@@ -259,26 +255,10 @@ def build_execution_scope(
     )
 
 
-def execution_scope_kind_for_profile(profile_id: str) -> ReportScopeKind:
-    """The scope kind an entitlement Profile grants; constant in single-tier mode."""
-
-    require_profile(profile_id)
-    return "full_simplified"
-
-
-def execution_scope_for_profile(
-    profile_id: str, *, knowledge_package: KnowledgePackage
-) -> EffectiveReportScope:
-    """由不可变权益 Profile 派生执行范围，不允许客户端指定范围。
-
-    单档模式下报告形态是常量：全部正式报告章节、正式稿与审阅稿两种交付物、
-    资料 Agent 与 Word 导出全开；Profile 只贡献活跃报告上限与章节重写额度。
-    章节与指标目录取自报告所属知识包。
-    """
-
+def execution_scope_for_package(knowledge_package: KnowledgePackage) -> EffectiveReportScope:
+    """Project the report's complete supported workflow from its knowledge package."""
     return build_execution_scope(
-        profile_id=profile_id,
-        kind=execution_scope_kind_for_profile(profile_id),
+        kind="full_simplified",
         knowledge_package=knowledge_package,
         allowed_report_section_ids=frozenset(
             section.id for section in all_report_sections(knowledge_package)

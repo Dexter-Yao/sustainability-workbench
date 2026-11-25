@@ -15,7 +15,7 @@ from knowledge_package_fixtures import SSE_PACKAGE
 def test_worker_error_retryability_denylists_deterministic_failures() -> None:
     from pydantic_ai.exceptions import UnexpectedModelBehavior
 
-    from sustainability_desk.accounts.service import AccountEntitlementError
+    from sustainability_desk.accounts.service import AccountNotFoundError
     from sustainability_desk.material.agent_pipeline import is_retryable_worker_error
     from sustainability_desk.persistence.material_agent_pipeline import (
         MaterialAgentPipelinePersistenceError,
@@ -24,7 +24,7 @@ def test_worker_error_retryability_denylists_deterministic_failures() -> None:
     assert is_retryable_worker_error(UnexpectedModelBehavior("模型输出异常"))
     assert is_retryable_worker_error(TimeoutError("上游超时"))
     assert is_retryable_worker_error(RuntimeError("存储瞬时错误"))
-    assert not is_retryable_worker_error(AccountEntitlementError("资料 Agent 权益已失效"))
+    assert not is_retryable_worker_error(AccountNotFoundError("本机账户不存在"))
     assert not is_retryable_worker_error(
         MaterialAgentPipelinePersistenceError("冻结输入不完整")
     )
@@ -61,11 +61,11 @@ def _file_agent_lease(report_id):
 
 
 @pytest.mark.asyncio
-async def test_file_worker_requeues_transient_error_and_terminates_entitlement_error(monkeypatch) -> None:
+async def test_file_worker_requeues_transient_error_and_terminates_missing_account(monkeypatch) -> None:
     from uuid import uuid4
 
     import sustainability_desk.material.agent_pipeline as service
-    from sustainability_desk.accounts.service import AccountEntitlementError
+    from sustainability_desk.accounts.service import AccountNotFoundError
 
     lease = _file_agent_lease(uuid4())
     captured: dict[str, object] = {}
@@ -99,13 +99,13 @@ async def test_file_worker_requeues_transient_error_and_terminates_entitlement_e
     assert captured["result"].receipt.failure_code == "TimeoutError"
 
     async def scope_denied(pool, **kwargs):
-        raise AccountEntitlementError("资料 Agent 权益已失效")
+        raise AccountNotFoundError("本机账户不存在")
 
     captured.clear()
     monkeypatch.setattr(service, "_assert_pipeline_scope", scope_denied)
     assert await service.process_one_file_agent_run(None, storage=object(), worker_id="w1")
     assert captured["retryable_failure"] is False
-    assert captured["result"].receipt.failure_code == "AccountEntitlementError"
+    assert captured["result"].receipt.failure_code == "AccountNotFoundError"
 
 
 @pytest.mark.asyncio

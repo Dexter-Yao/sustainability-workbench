@@ -19,12 +19,7 @@ def _response() -> dict:
         "input_fingerprint": "a" * 64,
         "freshness": "fresh",
         "company_business_summary": None,
-        "allowance": {
-            "quota": 3,
-            "used": 0,
-            "reserved": 0,
-            "remaining": 3,
-        },
+
     }
 
 
@@ -36,7 +31,7 @@ def test_section_generation_response_parses_public_projection() -> None:
 
 def test_section_generation_response_rejects_unknown_nested_fields() -> None:
     payload = _response()
-    payload["allowance"]["debug"] = True
+    payload["results"][0]["debug"] = True
 
     with pytest.raises(ValidationError):
         SectionGenerationResponse.model_validate(payload)

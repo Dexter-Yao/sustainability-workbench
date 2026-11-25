@@ -23,7 +23,7 @@ from sustainability_desk.material.workspace import (
 )
 from sustainability_desk.persistence.material_intake import read_report_file_declarations
 from sustainability_desk.persistence import reports, sqlite_worker_queue
-from sustainability_desk.accounts.service import AccountEntitlementError, AccountNotFoundError
+from sustainability_desk.accounts.service import AccountNotFoundError
 from sustainability_desk.contract.compiled_definition import load_compiled_report_definition
 from sustainability_desk.contract.report_generation import ReportGenerationStatus
 from sustainability_desk.material.mapping.snapshot import MaterialSetSnapshot
@@ -126,18 +126,6 @@ class ReportArtifactRecord:
     media_type: str
     content_fingerprint: str
     storage_ref: str
-
-
-@dataclass(frozen=True)
-class InternalAuditArtifactRecord:
-    """受限内部审计包的最小定位信息；不包含正文、trace 或客户资料。"""
-
-    artifact: ReportArtifactRecord
-    account_id: UUID
-    report_id: UUID
-    report_title: str
-    account_email: str
-    created_at: datetime
 
 
 _SHA256_PATTERN = re.compile(r"^[0-9a-f]{64}$")
@@ -304,7 +292,6 @@ def _require_generation_access(
     context = get_account_context_for_account(connection, account_id)
     capabilities = report_capabilities(
         context,
-        created_under_profile_id=summary.created_under_profile_id,
         report_profile_id=summary.report_profile_id,
     )
     if not capabilities["can_generate"]:
@@ -569,6 +556,19 @@ async def revision_state(
     return await database.read(read)
 
 
+def _artifact_record(row: sqlite3.Row) -> ReportArtifactRecord:
+    return ReportArtifactRecord(
+        artifact_id=UUID(row["id"]),
+        report_revision_id=UUID(row["report_revision_id"]),
+        generation_run_id=UUID(row["generation_run_id"]),
+        kind=row["kind"],
+        filename=row["filename"],
+        media_type=row["media_type"],
+        content_fingerprint=row["content_fingerprint"],
+        storage_ref=row["storage_ref"],
+    )
+
+
 async def artifact_download_target(
     database: SQLiteDatabase, *, account_id: UUID, report_id: UUID, artifact_id: UUID
 ) -> ReportArtifactRecord:
@@ -590,16 +590,7 @@ async def artifact_download_target(
         ).fetchone()
         if row is None:
             raise ReportGenerationPersistenceError("报告交付物不存在")
-        return ReportArtifactRecord(
-            artifact_id=UUID(row["id"]),
-            report_revision_id=UUID(row["report_revision_id"]),
-            generation_run_id=UUID(row["generation_run_id"]),
-            kind=row["kind"],
-            filename=row["filename"],
-            media_type=row["media_type"],
-            content_fingerprint=row["content_fingerprint"],
-            storage_ref=row["storage_ref"],
-        )
+        return _artifact_record(row)
 
     return await database.read(read)
 
@@ -800,7 +791,7 @@ async def claim_generation(
                     _snapshot_readiness(connection, run, record.material_set_snapshot_id)
                     if state.state_seq == record.base_report_state_seq else "outdated"
                 )
-            except (AccountEntitlementError, AccountNotFoundError, CapabilityDeniedError, ReportNotFoundError):
+            except (AccountNotFoundError, CapabilityDeniedError, ReportNotFoundError):
                 readiness = "outdated"
             if readiness == "waiting":
                 continue
@@ -939,41 +930,23 @@ async def latest_successful_generation(
     return await _latest_run(database, account_id, report_id, successful_only=True)
 
 
-async def list_internal_audit_artifacts(
-    database: SQLiteDatabase,
-) -> tuple[InternalAuditArtifactRecord, ...]:
-    """List archived audit bundles for the operator permission checked by the caller."""
-    def read(connection: sqlite3.Connection) -> tuple[InternalAuditArtifactRecord, ...]:
-        rows = fetch_all(
+async def read_internal_audit_artifact(
+    database: SQLiteDatabase, *, run_id: UUID
+) -> ReportArtifactRecord | None:
+    """Resolve the private on-disk audit bundle for a local investigation by run ID."""
+    def read(connection: sqlite3.Connection) -> ReportArtifactRecord | None:
+        row = fetch_one(
             connection,
             """
-            SELECT a.*, v.generation_run_id, v.report_id, v.created_at, r.title, w.account_id
-            FROM lightweight_report_artifacts a JOIN lightweight_report_revisions v ON v.id = a.report_revision_id
+            SELECT a.id, a.report_revision_id, v.generation_run_id, a.kind, a.filename,
+                   a.media_type, a.content_fingerprint, a.storage_ref
+            FROM lightweight_report_artifacts a
+            JOIN lightweight_report_revisions v ON v.id = a.report_revision_id
             JOIN worker_runs w ON w.id = v.generation_run_id AND w.status = 'succeeded'
-            JOIN reports r ON r.id = v.report_id
-            WHERE a.kind = 'internal_audit' ORDER BY v.created_at DESC, a.id DESC
+            WHERE v.generation_run_id = ? AND a.kind = 'internal_audit'
             """,
+            run_id,
         )
-        return tuple(
-            InternalAuditArtifactRecord(
-                artifact=ReportArtifactRecord(
-                    UUID(row["id"]), UUID(row["report_revision_id"]), UUID(row["generation_run_id"]),
-                    row["kind"], row["filename"], row["media_type"], row["content_fingerprint"], row["storage_ref"],
-                ),
-                account_id=UUID(row["account_id"]), report_id=UUID(row["report_id"]), report_title=row["title"],
-                account_email="", created_at=datetime.fromisoformat(row["created_at"]),
-            )
-            for row in rows
-        )
+        return _artifact_record(row) if row is not None else None
 
     return await database.read(read)
-
-
-async def internal_audit_artifact_download_target(
-    database: SQLiteDatabase, *, artifact_id: UUID
-) -> InternalAuditArtifactRecord:
-    """Resolve a named audit bundle after the caller checks internal authorization."""
-    for item in await list_internal_audit_artifacts(database):
-        if item.artifact.artifact_id == artifact_id:
-            return item
-    raise ReportGenerationPersistenceError("内部审计包不存在")

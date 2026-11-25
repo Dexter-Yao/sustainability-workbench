@@ -50,7 +50,6 @@ export const zhHans = {
     reportGenerationPage: "报告生成与交付",
     reportDocumentPage: "报告正文",
     readAndReviseReport: "阅读并修订报告正文",
-    entitlementLocalSingleUser: "本机单用户",
     savePending: "未保存：本页修改尚未写入，请先加载最新内容",
     saving: "保存中…",
     autosaveOn: "自动保存已开启",
@@ -74,14 +73,11 @@ export const zhHans = {
   },
   reportList: {
     pageSubtitleCount: "{count} 份",
-    pageSubtitleWithLimit: "{count} 份 · 上限 {limit} 份",
     newReport: "新建报告",
     creating: "正在创建…",
     downloadWorkbookTemplate: "下载统一填报工作簿模板",
     generatingTemplate: "正在生成模板…",
     accountLoading: "账户信息加载中",
-    /** 新建按钮的禁用原因；与 errorActiveLimit 分工：这条带名额数字，那条是提交失败后的提示。 */
-    createBlockedAtLimit: "活跃报告已达上限（{count} / {limit}），删除不再需要的报告后可新建",
     createBlockedNoPermission: "当前账户暂不能新建报告",
     importWorkbook: "导入统一填报工作簿",
     importing: "正在导入…",
@@ -131,7 +127,6 @@ export const zhHans = {
     errorListLoad: "报告列表加载失败，请刷新重试",
     errorProfileOptions: "报告类型清单加载失败，请重试",
     errorCreate: "新建报告失败，请重试",
-    errorActiveLimit: "活跃报告已达上限，请删除下方不再需要的报告后再新建",
     errorAccountPending: "账户信息尚未加载，请稍后重试",
     errorTemplateDownload: "统一填报工作簿模板下载失败，请重试",
     errorWorkbookImport: "统一填报工作簿导入失败，请重试",
@@ -364,9 +359,8 @@ export const zhHans = {
     /** blocker：按 target_handle 的字段 id 取包内字段名。 */
     blockerFieldMissing: "请填写{field}。",
     blockerGeneric: "还有一项信息需要补齐。",
-    entitlementLoading: "正在读取报告权限…",
-    entitlementExpired: "「{profile}」已过期，无法再生成报告；已填写内容仍可继续查看与编辑。",
-    entitlementInactive: "当前权益未生效，暂无法生成报告。",
+    reportAccessLoading: "正在读取报告权限…",
+    accountCannotGenerate: "当前账户无法生成报告。",
     blockedByChecklist: "生成前还需完成 {count} 项，见上方清单。",
     blockedGeneric: "生成前还需完成必填信息",
     retrySameRequest: "使用同一生成请求重试",
@@ -732,7 +726,7 @@ export const zhHans = {
     acknowledge: "知道了",
     sourcesAria: "内容来源",
     errorProvenance: "无法读取报告溯源信息",
-    /** 议题章节标题旁的整节重写入口；额度与门禁由服务端裁定。 */
+    /** 议题章节标题旁的整节重写入口；并发和写入条件由服务端裁定。 */
     regenerateSection: "重写本节",
     regeneratingSection: "正在重写…",
     regenerateSectionFailed: "本节重写未完成，既有正文未被改动。",

@@ -1,1 +1,1 @@
-"""账户、权益与注册领域。"""
+"""Local account and report access."""

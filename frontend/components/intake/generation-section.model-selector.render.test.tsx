@@ -23,14 +23,6 @@ vi.mock("@/lib/active-report-scope", () => ({
   }),
 }));
 
-vi.mock("@/lib/account-context", () => ({
-  useAccount: () => ({
-    snapshot: {
-      entitlement: { profile_id: "local_single_user@1", expired: false, ends_at: null },
-    },
-  }),
-}));
-
 const { fetchReportPreparation, createReportGeneration, fetchGenerationModelOptions } =
   vi.hoisted(() => ({
     fetchReportPreparation: vi.fn(),

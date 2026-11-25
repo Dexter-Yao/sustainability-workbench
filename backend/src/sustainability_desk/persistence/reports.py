@@ -11,13 +11,7 @@ from functools import partial
 from typing import Any, Literal
 from uuid import UUID, uuid4
 
-from sustainability_desk.accounts.report_execution_scope import (
-    execution_scope_kind_for_profile,
-)
-from sustainability_desk.accounts.service import (
-    CapabilityDeniedError,
-    active_report_slot_limit,
-)
+from sustainability_desk.accounts.service import CapabilityDeniedError
 from sustainability_desk.contract.report_profiles import (
     ReportType,
     require_report_profile,
@@ -41,7 +35,6 @@ class ReportSummary:
     report_type: str
     report_profile_id: str
     data_classification: Literal["synthetic", "customer"]
-    created_under_profile_id: str
     contract_version: str
     status: str
     created_at: str
@@ -89,22 +82,6 @@ class ReportNotFoundError(Exception):
 
 class ReportProfileMismatchError(Exception):
     """结构化输入端点只接受轻量版 V4 Report。"""
-
-
-class ActiveReportLimitError(Exception):
-    """Account 的活跃报告数量已达 Profile 上限。
-
-    account_id 是排查用的上下文，不是给用户看的文案：若被 `str(exc)` 原样透传到
-    创建端点的 403 detail，界面会把账户内部 id 当成错误提示显示出来
-    （用户看到一串裸 UUID，既无可行动信息又泄露内部标识）。
-    面向用户的说明由 API 边界按范围名额生成，本层只携带事实。
-    """
-
-    def __init__(self, account_id: str, *, limit: int, scope: str) -> None:
-        super().__init__(f"Account {account_id} 的 {scope} 活跃报告已达上限 {limit}")
-        self.account_id = account_id
-        self.limit = limit
-        self.scope = scope
 
 
 def _preserve_server_owned(
@@ -169,7 +146,6 @@ def initialize_reports(connection: sqlite3.Connection) -> None:
             report_type TEXT NOT NULL CHECK (report_type = 'lightweight'),
             report_profile_id TEXT NOT NULL,
             data_classification TEXT NOT NULL CHECK (data_classification IN ('customer', 'synthetic')),
-            created_under_profile_id TEXT NOT NULL,
             contract_version TEXT NOT NULL,
             status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'archived')),
             created_at TEXT NOT NULL,
@@ -222,7 +198,7 @@ def _state_json(state: StoredReportStateV4) -> str:
 
 def _require_report_edit(connection: sqlite3.Connection, account_id: UUID) -> None:
     context = get_account_context_for_account(connection, account_id)
-    if not context.can_edit_existing:
+    if not context.active:
         raise CapabilityDeniedError("Account 当前不能编辑报告")
 
 
@@ -234,7 +210,6 @@ def _summary(row: sqlite3.Row) -> ReportSummary:
         report_type=row["report_type"],
         report_profile_id=row["report_profile_id"],
         data_classification=row["data_classification"],
-        created_under_profile_id=row["created_under_profile_id"],
         contract_version=row["contract_version"],
         status=row["status"],
         created_at=row["created_at"],
@@ -289,27 +264,13 @@ async def create_report(
         context = get_account_context_for_account(connection, account_id)
         if not context.active:
             raise CapabilityDeniedError("当前账户不能创建该类型报告")
-        scope = execution_scope_kind_for_profile(context.profile_id)
-        limit = active_report_slot_limit(
-            context, created_under_profile_id=context.profile_id
-        )
-        active = connection.execute(
-            "SELECT created_under_profile_id FROM reports WHERE account_id = ? AND status = 'active'",
-            (str(account_id),),
-        )
-        if (
-            sum(execution_scope_kind_for_profile(item[0]) == scope for item in active)
-            >= limit
-        ):
-            raise ActiveReportLimitError(str(account_id), limit=limit, scope=scope)
-
         now = _timestamp()
         row = connection.execute(
             """
             INSERT INTO reports (
                 id, account_id, title, report_type, report_profile_id, data_classification,
-                created_under_profile_id, contract_version, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                contract_version, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             RETURNING *
             """,
             (
@@ -319,7 +280,6 @@ async def create_report(
                 report_type,
                 report_profile_id,
                 data_classification,
-                context.profile_id,
                 contract_version,
                 now,
                 now,
@@ -340,7 +300,6 @@ async def create_report(
             event_type="report_created",
             payload={
                 "contractVersion": contract_version,
-                "profileId": context.profile_id,
                 "reportType": report_type,
                 "reportProfileId": report_profile_id,
                 "dataClassification": data_classification,

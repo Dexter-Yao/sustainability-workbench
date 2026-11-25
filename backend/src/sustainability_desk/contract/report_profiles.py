@@ -1,6 +1,6 @@
-# ABOUTME: 版本化 ReportProfile 的严格加载与服务端选择，区分报告产品语义与账户权益。
+# ABOUTME: 版本化 ReportProfile 的严格加载与服务端选择。
 # ABOUTME: Profile 不拥有正文或客户事实；客户端只能按 id 请求已注册的 Profile。
-# ABOUTME(en): Strict loading and server-side selection of versioned ReportProfiles, separate from account entitlements.
+# ABOUTME(en): Strict loading and server-side selection of versioned report profiles.
 # ABOUTME(en): A Profile binds one knowledge package to product semantics and owns no prose or customer facts.
 from __future__ import annotations
 
