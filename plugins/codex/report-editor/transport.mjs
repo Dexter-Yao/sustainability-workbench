@@ -45,6 +45,11 @@ export async function connect() {
     protocolVersion: "2026-01-26",
   });
   window.parent.postMessage({ jsonrpc: "2.0", method: "ui/notifications/initialized" }, "*");
+  const { displayMode, availableDisplayModes } = host.hostContext;
+  if (displayMode !== "fullscreen" && availableDisplayModes?.includes("fullscreen")) {
+    // The host can retain its current display mode. Editing uses the space it allocates.
+    void rpc("ui/request-display-mode", { mode: "fullscreen" }).catch(() => {});
+  }
   const tools = {
     async tool(name, args = {}) {
       const result = await rpc("tools/call", { name, arguments: args });
@@ -53,9 +58,6 @@ export async function connect() {
   };
   if (host.hostCapabilities.updateModelContext) {
     tools.attach = (text) => rpc("ui/update-model-context", { content: [{ type: "text", text }] });
-  }
-  if (host.hostContext.availableDisplayModes?.includes("fullscreen")) {
-    tools.fullscreen = () => rpc("ui/request-display-mode", { mode: "fullscreen" });
   }
   return tools;
 }

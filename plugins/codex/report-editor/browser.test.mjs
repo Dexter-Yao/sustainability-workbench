@@ -83,12 +83,24 @@ test("chapters show stable headings, facility source locations and the report ta
   assert.deepEqual(run.errors, []);
 });
 
-test("iframe negotiates fullscreen, previews a selection, then attaches only the selected text", async (t) => {
+test("iframe fills the desktop on open and attaches only the explicitly selected text", async (t) => {
   const run = await scenario(t);
-  const page = await run.page("/host-probe");
+  const viewport = { width: 1720, height: 960 };
+  const page = await run.page("/host-probe", viewport);
   const app = page.frameLocator("iframe");
-  await app.getByRole("button", { name: "全螢幕", exact: true }).click();
   await page.locator('iframe[data-mode="fullscreen"]').waitFor();
+  await heading(app).waitFor();
+  assert.deepEqual(await page.locator("iframe").boundingBox(), { x: 0, y: 0, ...viewport });
+  assert.equal(await app.getByRole("button", { name: "全螢幕", exact: true }).count(), 0);
+  const outline = await app.locator("#outline").boundingBox();
+  const documentArea = await app.locator("#page").boundingBox();
+  const inspector = await app.locator("#inspector").boundingBox();
+  assert.equal(outline.x, 0);
+  assert.equal(inspector.x + inspector.width, viewport.width);
+  assert.ok(documentArea.width > 900);
+  assert.equal((await page.evaluate(() => probeReceipts))
+    .filter((item) => item.method === "ui/request-display-mode").length, 1);
+  await screenshot(page, "00-full-width");
   const paragraph = app.locator(governance);
   await paragraph.focus();
   const expected = await paragraph.evaluate((el) => {
@@ -176,10 +188,13 @@ test("export review confirms a batch and still shows a blocked item with a chapt
 
 test("narrow view keeps chapter navigation and actions within the viewport", async (t) => {
   const run = await scenario(t);
-  const page = await run.page("/", { width: 390, height: 850 });
-  await heading(page).waitFor();
-  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390);
-  assert.ok(await page.getByRole("button", { name: "匯出前檢查" }).isVisible());
+  const viewport = { width: 390, height: 850 };
+  const page = await run.page("/host-probe", viewport);
+  const app = page.frameLocator("iframe");
+  await heading(app).waitFor();
+  assert.deepEqual(await page.locator("iframe").boundingBox(), { x: 0, y: 0, ...viewport });
+  assert.equal(await app.locator("html").evaluate((root) => root.scrollWidth), viewport.width);
+  assert.ok(await app.getByRole("button", { name: "匯出前檢查" }).isVisible());
   await screenshot(page, "06-narrow");
   assert.deepEqual(run.errors, []);
 });

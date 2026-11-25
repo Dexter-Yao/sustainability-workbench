@@ -259,13 +259,15 @@ function showConflict() {
 function draw() {
   drawNavigation();
   const chapter = activeChapter();
-  page.replaceChildren(node("p", report.title, { class: "support" }),
+  const column = node("div", "", { class: "document-column" });
+  column.append(node("p", report.title, { class: "support" }),
     node("h1", chapter.title, { id: "chapter-title", tabindex: "-1" }));
-  if (latest) page.append(showConflict());
+  if (latest) column.append(showConflict());
   for (const group of chapter.groups) {
-    if (group.title) page.append(node("h2", group.title, { id: group.id }));
-    for (const block of group.blocks) page.append(block.kind === "table" ? table(block) : paragraph(block));
+    if (group.title) column.append(node("h2", group.title, { id: group.id }));
+    for (const block of group.blocks) column.append(block.kind === "table" ? table(block) : paragraph(block));
   }
+  page.replaceChildren(column);
   drawInspector();
   updateStatus();
 }
@@ -385,16 +387,6 @@ async function start() {
     drawReview();
     dialog.showModal();
   });
-  if (transport.fullscreen) {
-    const fullscreen = button(copy.fullscreen, async () => {
-      try {
-        await transport.fullscreen();
-      } catch {
-        fullscreen.disabled = true;
-      }
-    });
-    save.before(fullscreen);
-  }
   byId("workspace").hidden = false;
   draw();
 }

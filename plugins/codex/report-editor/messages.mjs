@@ -45,5 +45,4 @@ export const copy = {
   close: "關閉",
   blocked: "正式 Word 匯出暫不可用",
   reportRevision: (number) => `版本 ${number}`,
-  fullscreen: "全螢幕",
 };
