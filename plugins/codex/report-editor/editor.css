@@ -171,6 +171,19 @@ dialog footer { margin-top: 20px; border-top: 1px solid var(--line); padding-top
   overflow-wrap: anywhere;
 }
 dialog bdi { overflow-wrap: anywhere; }
+.collection { padding: 32px 24px; }
+.collection label, #collection-dialog label, #collection-dialog dt { font-weight: 600; }
+.collection textarea, #collection-dialog textarea {
+  width: 100%;
+  padding: 10px;
+  font: inherit;
+  color: inherit;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  resize: vertical;
+}
+.collection footer { margin-top: 16px; }
+#collection-dialog dd { margin: 3px 0 12px; overflow-wrap: anywhere; white-space: pre-wrap; }
 @media (max-width: 900px) {
   .workspace { grid-template-columns: minmax(0, 1fr) clamp(190px, 30vw, 250px); }
   nav { grid-column: 1 / -1; padding-block: 14px; border-bottom: 1px solid var(--line); }

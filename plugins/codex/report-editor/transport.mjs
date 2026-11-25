@@ -86,7 +86,11 @@ export async function connect() {
       };
     }
     if (result.isError) throw new Error("APP_TOOL_ERROR");
-    if (_meta?.report) return _meta.report;
+    if (_meta?.setup) return { setup: true, interactionLocale: _meta.interactionLocale };
+    if (_meta?.report) {
+      const { report, inputProposal, interactionLocale } = _meta;
+      return { ...report, inputProposal, interactionLocale };
+    }
     if (!structuredContent) throw new Error("INVALID_APP_RESULT");
     if (_meta?.download) return { ...structuredContent, download: _meta.download };
     return structuredContent;

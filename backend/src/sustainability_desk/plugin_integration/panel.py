@@ -13,6 +13,7 @@ from sustainability_desk.contract.renderability import renderable_table_rows
 from sustainability_desk.contract.report_values import display_report_ref
 from sustainability_desk.contract.visibility import visible
 from sustainability_desk.export.docx_renderer import build_document_render_plan
+from sustainability_desk.plugin_integration.chapter_tasks import report_chapters
 from sustainability_desk.plugin_tasks.board_statement import EvidenceFinding
 from sustainability_desk.plugin_workspace._section_edits import is_editable_paragraph
 
@@ -120,16 +121,15 @@ def panel_report(view: ReportSessionView) -> dict[str, object]:
         local = [{"id": section.key, "title": "" if top else section.title, "blocks": blocks}] if blocks else []
         return local + [group for child in section.children or [] for group in groups(child)]
 
+    writable_chapters = {chapter.key: chapter.ref for chapter in report_chapters(report) if chapter.blocks}
     chapters = []
     for section in plan.report.sections:
         chapter_groups = groups(section, top=True)
         if chapter_groups:
             chapters.append({
                 "id": section.key, "title": section.title, "groups": chapter_groups,
-                "generationAvailable": any(
-                    block["id"] in findings
-                    for group in chapter_groups for block in group["blocks"]
-                ),
+                "ref": writable_chapters.get(section.key),
+                "generationAvailable": section.key in writable_chapters,
             })
     review = [{
         "id": finding.block_id,
@@ -138,6 +138,8 @@ def panel_report(view: ReportSessionView) -> dict[str, object]:
         "status": "confirmable" if finding.status in {"pending_confirmation", "confirmed"} else "blocked",
         "confirmed": finding.status == "confirmed",
         "fingerprint": finding.basis_fingerprint if finding.status == "pending_confirmation" else None,
+        "canResolveConflict": finding.status == "conflict"
+        and finding.block_id in workspace.board_review.selection.conflicting_blocks,
         "diagnosticCode": finding.status,
         "evidence": _evidence(finding, view),
     } for finding in view.findings if finding.status != "user_statement"]
@@ -147,7 +149,7 @@ def panel_report(view: ReportSessionView) -> dict[str, object]:
         "status": "blocked", "confirmed": False, "diagnosticCode": issue.code,
         "diagnosticParams": issue.params,
     } for index, issue in enumerate(view.diagnostics.issues) if issue.level == "block")
-    initial = next((chapter["id"] for chapter in chapters if chapter["generationAvailable"]), None)
+    initial = next((chapter["id"] for chapter in chapters if chapter["id"] == "board_statement"), None)
     return {
         "reportId": str(view.report_id),
         "revision": str(workspace.revision),
@@ -157,6 +159,7 @@ def panel_report(view: ReportSessionView) -> dict[str, object]:
         "language": language,
         "initialChapter": initial or (chapters[0]["id"] if chapters else None),
         "lastChapter": workspace.last_section_key,
+        "selectedFiles": [source.relative_path for source in workspace.sources],
         "chapters": chapters,
         "review": review,
         "exportReady": view.export_ready,

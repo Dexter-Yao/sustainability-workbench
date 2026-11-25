@@ -10,6 +10,8 @@ from typing import Any
 
 from sustainability_desk.contract.knowledge_packages import load_knowledge_package
 from sustainability_desk.contract.stored_report_state import empty_stored_report_state
+from sustainability_desk.plugin_integration.chapter_tasks import block_ref
+from sustainability_desk.plugin_integration.references import reference
 from sustainability_desk.plugin_integration.report_session import ReportSession
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -82,10 +84,12 @@ def test_mcp_panel_private_state_and_guarded_actions(tmp_path: Path) -> None:
             revision = panel["revision"]
             assert call("read_report", **(personal | {"panelToken": "invalid"}))["structuredContent"]["code"] == "PANEL_REQUIRED"
 
-            tasks = call("list_board_tasks")["structuredContent"]
-            assert tasks["selectedFiles"] == [source]
-            assert BLOCK in [item["blockId"] for item in tasks["tasks"]]
-            excerpt = call("read_selected_source", revision=revision, relativePath=source, firstOrdinal=2, limit=1)
+            status = call("get_report_status")["structuredContent"]
+            assert status["stage"] == "collecting" and status["revision"] == revision
+            tasks = call("list_chapter_tasks", revision=revision, chapterRef=reference("chapter", CHAPTER))
+            assert block_ref(BLOCK) in [item["ref"] for item in tasks["structuredContent"]["tasks"]]
+            excerpt = call("read_selected_source", revision=revision, sourceRef=reference("source", source),
+                           firstOrdinal=2, limit=1)
             assert excerpt["structuredContent"]["excerpts"][0]["text"] == "董事會於報告期內監督可持續發展事宜。"
 
             correction = "董事會定期檢視可持續發展事宜及進度。"

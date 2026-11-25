@@ -24,6 +24,7 @@ from sustainability_desk.contract.stored_report_state import (
     StoredGeneratedBlock,
     StoredReportStateV4,
 )
+from sustainability_desk.contract.structured_inputs import canonical_json_sha256
 from sustainability_desk.plugin_workspace._files import (
     WORKSPACE_DATA_DIR,
     directory_fd,
@@ -40,6 +41,7 @@ from sustainability_desk.plugin_workspace.review import BoardReview
 
 _REPORT_FILE = "report.json"
 _LOCK_FILE = "report.lock"
+_WORD_RECEIPT = "word-delivery.json"
 
 
 class WorkspaceRevisionConflict(ValueError):
@@ -123,6 +125,25 @@ class WorkspaceReport:
     last_section_key: str | None
     edited_block_ids: frozenset[str]
     board_review: BoardReview
+
+
+class WordReceipt(BaseModel):
+    """Identify the last acknowledged formal Word publication."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    report_id: UUID
+    revision: UUID
+    evidence_fingerprint: str = Field(pattern=r"^[0-9a-f]{64}$")
+    file_name: str = Field(pattern=r"^sustainability-report-[0-9a-f]{32}\.docx$")
+    sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+def _evidence_fingerprint(snapshot: _Snapshot) -> str:
+    return canonical_json_sha256({
+        "sources": [source.model_dump(mode="json") for source in snapshot.sources],
+        "confirmed": sorted(snapshot.board_review.confirmed_fingerprints),
+    })
 
 
 def _block_fingerprint(block: StoredGeneratedBlock) -> str:
@@ -312,8 +333,79 @@ class ReportWorkspace:
                     _recheck_source(root, source)
 
             name = f"sustainability-report-{uuid4().hex}.docx"
+            receipt = WordReceipt(
+                report_id=snapshot.report_id,
+                revision=revision,
+                evidence_fingerprint=_evidence_fingerprint(snapshot),
+                file_name=name,
+                sha256=hashlib.sha256(content).hexdigest(),
+            )
             publish_file(root, name, content, before_replace=verify_sources, replace=False)
+            publish_file(
+                directory, _WORD_RECEIPT, receipt.model_dump_json().encode("utf-8"),
+                before_replace=verify_sources,
+            )
         return name
+
+    def has_current_word(self, revision: UUID) -> bool:
+        """Check whether the receipt and its file belong to the current verified inputs."""
+        with (
+            directory_fd(self._root) as root,
+            directory_fd(WORKSPACE_DATA_DIR, parent=root) as directory,
+            _write_lock(directory),
+        ):
+            snapshot = _read_snapshot(directory)
+            if snapshot.revision != revision:
+                raise WorkspaceRevisionConflict("The saved report has changed")
+            try:
+                with regular_file(_WORD_RECEIPT, parent=directory) as stream:
+                    receipt = WordReceipt.model_validate_json(stream.read())
+                if (
+                    receipt.report_id != snapshot.report_id
+                    or receipt.revision != revision
+                    or receipt.evidence_fingerprint != _evidence_fingerprint(snapshot)
+                ):
+                    return False
+                for source in snapshot.sources:
+                    _recheck_source(root, source)
+                digest, _ = read_source_file(root, receipt.file_name)
+                return digest == receipt.sha256
+            except (OSError, ValueError):
+                return False
+
+    def commit_report_state(
+        self,
+        revision: UUID,
+        state: StoredReportStateV4,
+        *,
+        section_key: str | None = None,
+        review: BoardReview | None = None,
+        generated_block_ids: frozenset[str] = frozenset(),
+    ) -> WorkspaceReport:
+        """Publish state assembled by the trusted input or generation boundary."""
+        with (
+            directory_fd(self._root) as root,
+            directory_fd(WORKSPACE_DATA_DIR, parent=root) as directory,
+            _write_lock(directory),
+        ):
+            snapshot = _read_snapshot(directory)
+            if snapshot.revision != revision:
+                raise WorkspaceRevisionConflict("The saved report has changed")
+            if state == snapshot.state and (review is None or review == snapshot.board_review):
+                return _project(snapshot)
+            baselines = dict(snapshot.agent_baselines)
+            for block_id in generated_block_ids:
+                baselines[block_id] = _block_fingerprint(state.generatedBlocks[block_id])
+            current = snapshot.model_copy(update={
+                "revision": uuid4(),
+                "state": StoredReportStateV4.model_validate(state.model_dump(by_alias=True)),
+                "last_section_key": section_key or snapshot.last_section_key,
+                "board_review": review if review is not None else snapshot.board_review,
+                "agent_baselines": baselines,
+            })
+            projected = _project(current)
+            _publish(root, directory, current)
+        return projected
 
     def save_board_review(
         self, base_revision: UUID, review: BoardReview

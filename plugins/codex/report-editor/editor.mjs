@@ -8,6 +8,8 @@ const byId = (id) => document.getElementById(id);
 const page = byId("page");
 const inspector = byId("inspector-body");
 const dialog = byId("review-dialog");
+const collection = byId("collection-dialog");
+const files = byId("files");
 const save = byId("save");
 const refresh = byId("refresh");
 const generate = byId("generate");
@@ -32,7 +34,7 @@ const locate = (id) => document.getElementById(id);
 const setStatus = (message) => { byId("status").textContent = message; };
 
 function reportArguments(args = {}) {
-  return report.reportId ? { reportId: report.reportId, ...args } : args;
+  return report?.reportId ? { reportId: report.reportId, ...args } : args;
 }
 
 function loadProjection(projection) {
@@ -81,6 +83,7 @@ function updateStatus() {
   setStatus(busy ? copy.saving : currentStatus);
   refresh.textContent = sourcesChanged ? copy.refreshSources : copy.refresh;
   refresh.disabled = busy || Boolean(latest) || (edits.size > 0 && !sourcesChanged);
+  files.disabled = busy || Boolean(latest) || edits.size > 0;
   generate.hidden = !transport.send || !activeChapter().generationAvailable;
   generate.disabled = draftRequestPending || busy || Boolean(latest) || sourcesChanged || edits.size > 0;
   save.disabled = busy || Boolean(latest) || sourcesChanged || !edits.size;
@@ -362,7 +365,7 @@ async function requestDraft() {
   generate.disabled = true;
   let message;
   try {
-    await transport.send(copy.generatePrompt);
+    await transport.send(copy.generatePrompt(activeChapter().ref, activeChapter().title));
     message = copy.generateRequested;
   } catch {
     message = copy.generateFailed;
@@ -415,6 +418,11 @@ function reviewItem(item) {
   if (source?.name && !report.reportId) description.append(" · ", node("bdi", source.name, reportLang));
   body.append(description);
   if (source && report.reportId) showEvidence(body, source, "review-source");
+  if (item.canResolveConflict && !sourcesChanged) {
+    body.append(button(copy.resolveConflict, () => reviewAction("resolve_evidence_conflict", {
+      extra: { blockId: item.blockId }, failed: copy.collectionFailed, receive: loadProjection,
+    })));
+  }
   row.append(body);
   if (block) {
     row.append(button(copy.located, () => {
@@ -493,17 +501,98 @@ function setInterfaceLanguage(locale) {
   byId("inspector-title").textContent = copy.inspector;
 }
 
-async function start() {
-  try {
-    transport = await connect();
-    setInterfaceLanguage(transport.locale);
-    loadProjection(await transport.open());
-  } catch {
-    if (!copy) setInterfaceLanguage();
-    setStatus(copy.loadFailed);
-    return;
+function collectionForm(title, action, submitLabel, receive) {
+  const status = node("p", "", { role: "status" });
+  const form = node("form");
+  const footer = node("footer");
+  const submit = node("button", submitLabel, { type: "submit", class: "primary" });
+  if (action !== "start_report") footer.append(button(copy.close, () => collection.close()));
+  footer.append(submit);
+  form.append(node("h2", title, { id: "collection-title" }), status);
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (submit.disabled) return;
+    const args = receive.args();
+    const controls = [...form.querySelectorAll("button, textarea")];
+    for (const control of controls) control.disabled = true;
+    try {
+      const result = await transport.tool(action, reportArguments(args));
+      if (result.code === "STALE_REVISION" && result.current) {
+        loadProjection(result.current);
+        draw();
+        status.textContent = copy.reviewStale;
+        submit.remove();
+        return;
+      }
+      if (result.code) throw new Error(result.code);
+      receive.success(result);
+    } catch {
+      status.textContent = copy.collectionFailed;
+    } finally {
+      for (const control of controls) control.disabled = false;
+    }
+  });
+  return { form, footer };
+}
+
+function sourcesForm(initial) {
+  const shownRevision = report?.revision;
+  const input = node("textarea", "", { id: "selected-files", rows: "5", "aria-describedby": "files-help" });
+  input.value = (report?.selectedFiles ?? []).join("\n");
+  const { form, footer } = collectionForm(initial ? copy.startTitle : copy.files,
+    initial ? "start_report" : "select_report_sources", initial ? copy.startReport : copy.saveFiles, {
+      args: () => ({
+        ...(initial ? {} : { revision: shownRevision }),
+        selectedFiles: input.value.split(/\r?\n/).map((line) => line.trim()).filter(Boolean),
+      }),
+      success(result) {
+        loadProjection(result);
+        exported = null;
+        if (initial) mountReport();
+        else {
+          collection.close();
+          draw();
+        }
+      },
+    });
+  form.append(node("label", copy.files, { for: "selected-files" }),
+    node("p", copy.filesHelp, { id: "files-help", class: "support" }), input, footer);
+  return form;
+}
+
+function showInputProposal(proposal) {
+  const { form, footer } = collectionForm(copy.inputReview, "save_report_inputs", copy.saveInputs, {
+    args: () => ({ revision: shownRevision, proposalId: proposal.id }),
+    success(result) {
+      loadProjection(result);
+      collection.close();
+      draw();
+    },
+  });
+  const shownRevision = report.revision;
+  const rows = node("dl");
+  for (const row of proposal.rows) {
+    const value = row.scores ? copy.inputScores(...row.scores)
+      : Array.isArray(row.answer) ? row.answer.join(" / ") : row.answer ?? row.accountingStandard ?? row.reason;
+    const display = row.unit && row.answer != null ? `${value} ${row.unit}` : value;
+    const department = row.department ? copy.inputDepartment(row.department) : undefined;
+    rows.append(node("dt", row.label ?? copy.accountingStandard, reportLang),
+      node("dd", [display, row.note, department].filter((item) => item != null && item !== "").join(" · "), reportLang));
   }
+  form.append(node("p", copy.inputReviewHelp, { class: "support" }), rows, footer);
+  collection.replaceChildren(form);
+  collection.showModal();
+}
+
+function mountReport() {
+  byId("setup").hidden = true;
   refresh.hidden = !report.reportId;
+  files.hidden = !report.reportId;
+  files.textContent = copy.files;
+  files.addEventListener("click", () => {
+    collection.replaceChildren(sourcesForm(false));
+    collection.showModal();
+  });
   refresh.addEventListener("click", refreshReport);
   generate.textContent = copy.generate;
   generate.addEventListener("click", requestDraft);
@@ -511,7 +600,7 @@ async function start() {
   save.hidden = false;
   save.addEventListener("click", saveChapter);
   window.addEventListener("keydown", (event) => {
-    if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "s" && !dialog.open) {
+    if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "s" && !dialog.open && !collection.open) {
       event.preventDefault();
       void saveChapter();
     }
@@ -531,6 +620,26 @@ async function start() {
   });
   byId("workspace").hidden = false;
   draw();
+}
+
+async function start() {
+  try {
+    transport = await connect();
+    const projection = await transport.open();
+    setInterfaceLanguage(projection.interactionLocale ?? transport.locale);
+    if (projection.setup) {
+      const setup = byId("setup");
+      setup.replaceChildren(sourcesForm(true));
+      setup.hidden = false;
+      return;
+    }
+    loadProjection(projection);
+    mountReport();
+    if (projection.inputProposal) showInputProposal(projection.inputProposal);
+  } catch {
+    if (!copy) setInterfaceLanguage(transport?.locale);
+    setStatus(copy.loadFailed);
+  }
 }
 
 void start();

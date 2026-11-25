@@ -67,20 +67,11 @@ class BoardReview(BaseModel):
         }
         if citations == self.selection.citations_by_block:
             return self
-        affected = {
-            block_id
-            for block_id, locations in citations.items()
-            if locations != self.selection.citations_by_block[block_id]
-        }
+        # Keep the prior bases so the next read detects drafts that depended on a detached original.
         return self.model_copy(
             update={
                 "selection": self.selection.model_copy(
                     update={"citations_by_block": citations}
                 ),
-                "paragraph_bases": {
-                    block_id: basis
-                    for block_id, basis in self.paragraph_bases.items()
-                    if block_id not in affected
-                },
             }
         )

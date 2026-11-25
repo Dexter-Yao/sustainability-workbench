@@ -285,6 +285,7 @@ test("private MCP results bind the editor, evidence batch and Word action to the
   const panelToken = "synthetic-panel-token";
   let current = revision(1);
   const fingerprint = "c".repeat(64);
+  let hasConflict = true;
   let confirmed = false;
   let exportCalls = 0;
   let refreshCalls = 0;
@@ -298,6 +299,7 @@ test("private MCP results bind the editor, evidence batch and Word action to the
     },
   };
   projection.chapters.find((chapter) => chapter.id === projection.initialChapter).generationAvailable = true;
+  projection.chapters.find((chapter) => chapter.id === projection.initialChapter).ref = "chapter-demo";
   const page = await run.page("/host-probe", undefined, "en-US", (page) => page.route("**/prototype", async (route) => {
     const { name, arguments: params } = route.request().postDataJSON();
     const open = name === "read_report" && !params.panelToken;
@@ -328,6 +330,12 @@ test("private MCP results bind the editor, evidence batch and Word action to the
       confirmed = true;
       current = revision(3);
     }
+    if (name === "resolve_evidence_conflict") {
+      assert.equal(params.revision, current);
+      assert.equal(params.blockId, "supply_chain.gov_policy");
+      assert.equal(hasConflict, true);
+      hasConflict = false;
+    }
     if (name === "export_word") {
       exportCalls += 1;
       assert.equal(params.revision, revision(3));
@@ -345,7 +353,9 @@ test("private MCP results bind the editor, evidence batch and Word action to the
       revision: current,
       lastChapter: projection.initialChapter,
       review: [{
-        id: "evidence-projection", title: "Disclosure from the report", status: "confirmable",
+        id: "evidence-projection", title: "Disclosure from the report",
+        status: hasConflict ? "blocked" : "confirmable", canResolveConflict: hasConflict,
+        diagnosticCode: hasConflict ? "conflict" : "pending_confirmation",
         blockId: "supply_chain.gov_policy",
         evidence: { sources: [
           { name: "第一份資料", location: "表三 · 供應商管理慣例", excerpts: ["供應商需簽署準則。"] },
@@ -367,7 +377,7 @@ test("private MCP results bind the editor, evidence batch and Word action to the
   await app.getByText("Draft requested.", { exact: false }).waitFor();
   const draftCall = (await page.evaluate(() => probeReceipts)).find((entry) => entry.method === "ui/message");
   assert.equal(draftCall.params.role, "user");
-  assert.match(draftCall.params.content[0].text, /draft the board statement/);
+  assert.match(draftCall.params.content[0].text, /draft “供應鏈管理” \(chapter-demo\)/);
   assert.doesNotMatch(draftCall.params.content[0].text, new RegExp(reportId));
 
   await edit(app, governance, "新版已儲存。");
@@ -391,6 +401,12 @@ test("private MCP results bind the editor, evidence batch and Word action to the
     "供應商需簽署準則。", "已於年度內完成評核。",
   ]);
   await dialog.getByText("Paragraph 12", { exact: true }).waitFor();
+  const resolveConflict = dialog.getByRole("button", { name: "Use the current evidence" });
+  await resolveConflict.waitFor();
+  await screenshot(page, "14-source-conflict");
+  assert.equal(await dialog.getByRole("button", { name: "Confirm 1 item" }).count(), 0);
+  await resolveConflict.click();
+  await resolveConflict.waitFor({ state: "hidden" });
   await screenshot(page, "10-private-evidence-review");
   assert.equal(await dialog.getByRole("button", { name: "Export final Word" }).count(), 0);
   assert.equal(exportCalls, 0);
@@ -421,4 +437,55 @@ test("private MCP results bind the editor, evidence batch and Word action to the
   await app.getByRole("button", { name: "Keep my edits and use the latest version" }).click();
   await app.getByText("Unsaved changes", { exact: true }).waitFor();
   assert.equal(await app.locator(governance).innerText(), "資料變更前的人工修訂。");
+});
+
+test("new report and reviewed answers use the interaction language and private panel actions", async (t) => {
+  const run = await scenario(t);
+  const projection = JSON.parse(await readFile(fixture, "utf8"));
+  projection.reportId = "f1de32e8-168c-4dca-a1d3-e147d1ee7cc0";
+  projection.language = "zh-Hant";
+  projection.revision = "1dfdbf73-35a3-4e21-85b6-000000000099";
+  projection.selectedFiles = ["來源.docx"];
+  const panelToken = "collection-panel-token";
+  let showProposal = false;
+  let collected = false;
+  const page = await run.page("/host-probe?locale=en-US", undefined, "en-US", (page) =>
+    page.route("**/prototype", async (route) => {
+      const { name, arguments: params } = route.request().postDataJSON();
+      if (name === "read_report") {
+        const setup = { setup: true, interactionLocale: "zh-Hans", panelToken };
+        const inputProposal = {
+          id: "proposal-demo",
+          rows: [{ label: "能源耗用", answer: "10.5", unit: "兆瓦時", note: "年度合計" }],
+        };
+        const proposal = { report: projection, inputProposal, interactionLocale: "zh-Hans", panelToken };
+        await route.fulfill({ json: { structuredContent: { opened: true }, _meta: showProposal ? proposal : setup } });
+      } else if (name === "start_report") {
+        assert.deepEqual(params, { panelToken, selectedFiles: ["來源.docx"] });
+        await route.fulfill({ json: { _meta: { report: projection } } });
+      } else {
+        assert.equal(name, "save_report_inputs");
+        assert.deepEqual(params, { panelToken, reportId: projection.reportId,
+          revision: projection.revision, proposalId: "proposal-demo" });
+        collected = true;
+        await route.fulfill({ json: { _meta: { report: projection } } });
+      }
+    }));
+  const app = page.frameLocator("iframe");
+  await app.getByRole("heading", { name: "开始编制港交所繁体中文报告" }).waitFor();
+  assert.equal(await app.locator("html").getAttribute("lang"), "zh-Hans");
+  await app.getByRole("textbox", { name: "资料原件" }).fill("來源.docx");
+  await screenshot(page, "12-blank-project-setup");
+  await app.getByRole("button", { name: "创建报告" }).click();
+  await app.getByRole("heading", { name: "供應鏈管理", level: 1 }).waitFor();
+  assert.equal(await heading(app).getAttribute("lang"), "zh-Hant");
+  showProposal = true;
+  await page.reload();
+  const inputReview = app.getByRole("dialog", { name: "核对补充资料" });
+  await inputReview.getByText("10.5 兆瓦時 · 年度合計").waitFor();
+  await screenshot(page, "13-reviewed-inputs");
+  await inputReview.getByRole("button", { name: "确认并保存" }).click();
+  await inputReview.waitFor({ state: "hidden" });
+  assert.ok(collected);
+  assert.deepEqual(run.errors, []);
 });
