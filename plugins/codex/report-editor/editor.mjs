@@ -1,14 +1,17 @@
 // ABOUTME(en): Chapter navigation and block editing. Drafts live in the editor until a guarded chapter save.
 // ABOUTME(en): Only an explicitly reviewed text selection passes through the model context bridge.
-import { copy } from "./messages.mjs";
+import { interfaceMessages } from "./messages.mjs";
 import { connect } from "./transport.mjs";
 
+// The prototype projection currently uses the single Traditional Chinese Jinli fixture.
+const reportLang = { lang: "zh-Hant" };
 const byId = (id) => document.getElementById(id);
 const page = byId("page");
 const inspector = byId("inspector-body");
 const dialog = byId("review-dialog");
 const save = byId("save");
 let transport;
+let copy;
 let report;
 let chapterId;
 let selectedId;
@@ -74,12 +77,13 @@ function drawNavigation() {
   const list = byId("chapter-list");
   list.replaceChildren();
   for (const chapter of report.chapters) {
-    const control = button(chapter.title, () => selectChapter(chapter.id));
+    const control = button(chapter.title, () => selectChapter(chapter.id), reportLang);
     if (chapter.id === chapterId) control.setAttribute("aria-current", "page");
     list.append(control);
     if (chapter.id !== chapterId) continue;
     for (const group of chapter.groups.filter((group) => group.title)) {
-      list.append(button(group.title, () => locate(group.id).scrollIntoView({ block: "start" }), { class: "subchapter" }));
+      list.append(button(group.title, () => locate(group.id).scrollIntoView({ block: "start" }),
+        { class: "subchapter", ...reportLang }));
     }
   }
 }
@@ -110,8 +114,8 @@ function drawInspector() {
     });
     const actions = node("div", "", { class: "selection-actions" });
     actions.append(attach, close);
-    panel.append(node("strong", copy.selection), node("p", preview.chapter, { class: "support" }),
-      node("blockquote", preview.text), actions, outcome);
+    panel.append(node("strong", copy.selection), node("p", preview.chapter, { class: "support", ...reportLang }),
+      node("blockquote", preview.text, reportLang), actions, outcome);
     inspector.append(panel);
   }
   const evidence = findBlock(selectedId)?.evidence;
@@ -119,7 +123,7 @@ function drawInspector() {
     inspector.append(node("p", selectedId ? copy.noEvidence : copy.inspectHint, { class: "support" }));
     return;
   }
-  const source = node("section", "", { class: "evidence" });
+  const source = node("section", "", { class: "evidence", ...reportLang });
   source.append(node("strong", evidence.name), node("p", evidence.location, { class: "support" }));
   for (const excerpt of evidence.excerpts) source.append(node("blockquote", excerpt));
   inspector.append(source);
@@ -127,7 +131,8 @@ function drawInspector() {
 
 function paragraph(block) {
   const wrapper = node("div", "", { class: "block", "data-block-id": block.id });
-  const prose = node("p", edits.get(block.id) ?? block.text, { class: "prose", id: block.id, tabindex: "0" });
+  const prose = node("p", edits.get(block.id) ?? block.text,
+    { class: "prose", id: block.id, tabindex: "0", ...reportLang });
   const controls = node("div", "", { class: "block-actions" });
   const selectedControl = button(copy.select, () => {
     if (selection?.id !== block.id) return;
@@ -223,7 +228,7 @@ document.addEventListener("selectionchange", () => {
 });
 
 function table(block) {
-  const result = node("table");
+  const result = node("table", "", reportLang);
   result.createCaption().textContent = block.caption;
   const header = result.createTHead().insertRow();
   for (const label of block.rows[0]) header.append(node("th", label, { scope: "col" }));
@@ -242,8 +247,8 @@ function showConflict() {
   const details = node("details");
   details.append(node("summary", copy.compare));
   for (const [id, text] of edits) {
-    details.append(node("strong", copy.latest), node("p", findBlock(id, latest)?.text),
-      node("strong", copy.mine), node("p", text));
+    details.append(node("strong", copy.latest), node("p", findBlock(id, latest)?.text, reportLang),
+      node("strong", copy.mine), node("p", text, reportLang));
   }
   details.append(button(edits.size ? copy.useMine : copy.useLatest, () => {
     report = latest;
@@ -260,11 +265,11 @@ function draw() {
   drawNavigation();
   const chapter = activeChapter();
   const column = node("div", "", { class: "document-column" });
-  column.append(node("p", report.title, { class: "support" }),
-    node("h1", chapter.title, { id: "chapter-title", tabindex: "-1" }));
+  column.append(node("p", report.title, { class: "support", ...reportLang }),
+    node("h1", chapter.title, { id: "chapter-title", tabindex: "-1", ...reportLang }));
   if (latest) column.append(showConflict());
   for (const group of chapter.groups) {
-    if (group.title) column.append(node("h2", group.title, { id: group.id }));
+    if (group.title) column.append(node("h2", group.title, { id: group.id, ...reportLang }));
     for (const block of group.blocks) column.append(block.kind === "table" ? table(block) : paragraph(block));
   }
   page.replaceChildren(column);
@@ -313,10 +318,12 @@ function drawReview(note = "") {
     for (const item of entries.filter((entry) => entry.status === status)) {
       const row = node("div", "", { class: "review-item" });
       const body = node("div");
-      body.append(node("strong", item.title));
+      const { title, reason } = copy.reviewItems[item.id];
+      body.append(node("strong", title));
       const source = findBlock(item.blockId)?.evidence;
-      body.append(node("span", item.reason || `${item.confirmed ? copy.confirmed : copy.pending} · ${source?.name ?? ""}`,
-        { class: "support" }));
+      const description = node("span", reason || (item.confirmed ? copy.confirmed : copy.pending), { class: "support" });
+      if (!reason && source) description.append(" · ", node("bdi", source.name, reportLang));
+      body.append(description);
       row.append(body, button(copy.located, () => {
         dialog.close();
         showBlock(item.blockId);
@@ -353,19 +360,27 @@ function drawReview(note = "") {
   dialog.append(footer);
 }
 
-async function start() {
+function setInterfaceLanguage(locale) {
+  const messages = interfaceMessages(locale, document.documentElement.lang, ...navigator.languages, navigator.language);
+  copy = messages.copy;
+  document.documentElement.lang = messages.language;
   document.title = copy.app;
   byId("app-name").textContent = copy.app;
   byId("outline-title").textContent = copy.outline;
   byId("inspector-title").textContent = copy.inspector;
+}
+
+async function start() {
   try {
     transport = await connect();
+    setInterfaceLanguage(transport.locale);
     report = await transport.tool("read_report");
   } catch {
+    if (!copy) setInterfaceLanguage();
     setStatus(copy.loadFailed);
     return;
   }
-  byId("report-meta").textContent = `${report.company} · ${report.year} · ${copy.sample}`;
+  byId("report-meta").append(node("span", report.company, reportLang), ` · ${report.year} · ${copy.sample}`);
   chapterId = report.lastChapter;
   save.textContent = copy.save;
   save.hidden = false;

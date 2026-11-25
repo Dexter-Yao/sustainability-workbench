@@ -15,6 +15,8 @@ node plugins/codex/report-editor/serve.mjs tmp/codex-report-editor/jinli-editor.
 
 访问 [本机正文原型](http://localhost:4319) 或 [模拟宿主](http://localhost:4319/host-probe)。两种视图打开即铺满可用空间。宿主支持全屏时，面板自动请求全屏。保存写入指定的合成状态文件，重开后回到最近一次成功保存的章节。
 
+界面支持简体中文、繁體中文和英文。它优先读取宿主的语言偏好，再按顺序匹配浏览器的首选语言。没有可匹配的语言时使用英文。晉澧正文和来源按繁體中文呈现。可在模拟宿主地址附加 `?locale=zh-HK`、`?locale=zh-CN` 或 `?locale=en-US` 模拟宿主返回的语言。
+
 已有 Playwright 和 Chrome 时可运行下列命令。路径可指定为工作区现有 Playwright 安装。测试启动专用端口和临时状态，截图写入 `tmp/codex-report-editor`。
 
 ```sh

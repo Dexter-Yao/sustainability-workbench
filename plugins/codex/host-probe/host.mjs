@@ -1,5 +1,12 @@
 // ABOUTME(en): Browser-side MCP Apps host double with explicit request receipts for the headless test.
+import { interfaceMessages } from "/messages.mjs";
+
 const iframe = document.querySelector("iframe");
+const locale = new URLSearchParams(location.search).get("locale") ?? navigator.language;
+const { language, copy } = interfaceMessages(locale, ...navigator.languages);
+document.documentElement.lang = language;
+document.title = copy.app;
+iframe.title = copy.app;
 const receipts = [];
 Object.defineProperty(window, "probeReceipts", { get: () => structuredClone(receipts) });
 
@@ -10,7 +17,7 @@ async function handle(method, params) {
         protocolVersion: params.protocolVersion,
         hostInfo: { name: "Local MCP Apps host double", version: "0.1.0" },
         hostCapabilities: { serverTools: {}, updateModelContext: { text: {} } },
-        hostContext: { displayMode: "inline", availableDisplayModes: ["inline", "fullscreen"] },
+        hostContext: { displayMode: "inline", availableDisplayModes: ["inline", "fullscreen"], locale },
       };
     case "ui/request-display-mode":
       iframe.dataset.mode = params.mode;

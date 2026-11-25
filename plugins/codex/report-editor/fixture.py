@@ -129,13 +129,9 @@ def main(output: Path) -> None:
         "initialChapter": "supply_chain_management",
         "chapters": chapters,
         "review": [
-            {"id": "supplier_practices", "status": "confirmable", "title": "供應商準則及自評",
-             "blockId": "supply_chain.gov_policy"},
-            {"id": "supplier_audits", "status": "confirmable", "title": "現場審核與整改",
-             "blockId": "supply_chain.iro_engagement_and_risk"},
-            {"id": "scope_three", "status": "blocked", "title": "範圍三採購類別排放量",
-             "blockId": "supply_chain.strategy_green_procurement",
-             "reason": "資料已說明核算口徑，尚無可披露數值。"},
+            {"id": "supplier_practices", "status": "confirmable", "blockId": "supply_chain.gov_policy"},
+            {"id": "supplier_audits", "status": "confirmable", "blockId": "supply_chain.iro_engagement_and_risk"},
+            {"id": "scope_three", "status": "blocked", "blockId": "supply_chain.strategy_green_procurement"},
         ],
     }
     output.write_text(json.dumps(projection, ensure_ascii=False, indent=2), encoding="utf-8")

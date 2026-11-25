@@ -1,5 +1,6 @@
-// ABOUTME(en): Traditional Chinese interface copy for the Jinli editor prototype.
-export const copy = {
+// ABOUTME(en): Resolves host and browser language preferences for the editor interface.
+// ABOUTME(en): Report text and source excerpts come from the Jinli projection.
+const zhHant = {
   app: "報告正文",
   sample: "合成報告",
   outline: "報告目錄",
@@ -45,4 +46,134 @@ export const copy = {
   close: "關閉",
   blocked: "正式 Word 匯出暫不可用",
   reportRevision: (number) => `版本 ${number}`,
+  reviewItems: {
+    supplier_practices: { title: "供應商準則及自評" },
+    supplier_audits: { title: "現場審核與整改" },
+    scope_three: { title: "範圍三採購類別排放量", reason: "資料已說明核算口徑，尚無可披露數值。" },
+  },
 };
+
+const zhHans = {
+  app: "报告正文",
+  sample: "合成报告",
+  outline: "报告目录",
+  inspector: "段落来源",
+  inspectHint: "点击正文段落查看对应的资料位置。",
+  noEvidence: "这个区块没有关联的资料摘录。",
+  edit: "编辑段落",
+  editField: "段落正文",
+  edited: "已修改",
+  finish: "完成编辑",
+  locked: "只读",
+  save: "保存本章",
+  saved: "已保存",
+  dirty: "有未保存的修改",
+  saving: "保存中",
+  loadFailed: "无法打开合成报告。请检查本机原型服务后刷新页面。",
+  saveFailed: "保存未完成，修改仍保留在编辑器中。",
+  invalidText: "请输入非空白正文，长度须在 12,000 个字符以内。",
+  switchHint: "请先保存本章的修改。",
+  conflictStatus: "版本已更新",
+  stale: "发现更新版本。你的修改仍在此页，请核对最新正文后再保存。",
+  compare: "核对版本",
+  latest: "最新已保存正文",
+  mine: "此页的修改",
+  useLatest: "加载最新版本",
+  useMine: "保留此页修改并更新版本",
+  select: "预览 Agent 选区",
+  selection: "将提供给 Agent 的选区",
+  attach: "附加到 Agent 上下文",
+  attached: "已附加选区。下一次对话可引用这段内容。",
+  localOnly: "原型已记录选区。连接 Codex 会话后可附加到 Agent。",
+  selectionFailed: "无法附加选区。",
+  selectionDismiss: "关闭选区预览",
+  review: "导出前检查",
+  reviewStale: "这份报告已有更新。请核对新版本后再确认。",
+  reviewHelp: "检查已保存版本的披露事项，并核对引用的资料。",
+  candidates: "可确认事项",
+  confirmed: "已确认",
+  pending: "待确认",
+  blockers: "仍待处理",
+  located: "定位正文",
+  confirm: (count) => `确认这 ${count} 项`,
+  close: "关闭",
+  blocked: "正式 Word 导出暂不可用",
+  reportRevision: (number) => `版本 ${number}`,
+  reviewItems: {
+    supplier_practices: { title: "供应商准则及自评" },
+    supplier_audits: { title: "现场审核与整改" },
+    scope_three: { title: "范围三采购类别排放量", reason: "资料已说明核算口径，尚无可披露数值。" },
+  },
+};
+
+const en = {
+  app: "Report editor",
+  sample: "Synthetic report",
+  outline: "Report outline",
+  inspector: "Sources",
+  inspectHint: "Select a paragraph to see its source.",
+  noEvidence: "This block has no linked source excerpt.",
+  edit: "Edit paragraph",
+  editField: "Paragraph text",
+  edited: "Edited",
+  finish: "Done editing",
+  locked: "Read-only",
+  save: "Save chapter",
+  saved: "Saved",
+  dirty: "Unsaved changes",
+  saving: "Saving",
+  loadFailed: "Could not open the synthetic report. Check the local prototype server and refresh.",
+  saveFailed: "Could not save. Your edits are still in the editor.",
+  invalidText: "Enter text between 1 and 12,000 characters long.",
+  switchHint: "Save this chapter's changes first.",
+  conflictStatus: "New version available",
+  stale: "A newer version is available. Review the latest text before saving your edits.",
+  compare: "Compare versions",
+  latest: "Latest saved text",
+  mine: "Your edits",
+  useLatest: "Load latest version",
+  useMine: "Keep my edits and use the latest version",
+  select: "Preview selection for Agent",
+  selection: "Selection for Agent",
+  attach: "Attach to Agent context",
+  attached: "Selection attached. It can be used on the next turn.",
+  localOnly: "The prototype recorded the selection. Connect a Codex session to attach it to an Agent.",
+  selectionFailed: "Could not attach the selection.",
+  selectionDismiss: "Close selection preview",
+  review: "Review before export",
+  reviewStale: "A newer report version is available. Review it before confirming.",
+  reviewHelp: "Check the disclosures and their sources in the saved report.",
+  candidates: "Ready to confirm",
+  confirmed: "Confirmed",
+  pending: "Awaiting confirmation",
+  blockers: "Needs attention",
+  located: "Go to paragraph",
+  confirm: (count) => `Confirm ${count} ${count === 1 ? "item" : "items"}`,
+  close: "Close",
+  blocked: "Final Word export is unavailable",
+  reportRevision: (number) => `Version ${number}`,
+  reviewItems: {
+    supplier_practices: { title: "Supplier code and self-assessments" },
+    supplier_audits: { title: "On-site audits and corrective actions" },
+    scope_three: { title: "Scope 3 emissions from purchased goods and services", reason: "The source describes the calculation method. A figure is unavailable for disclosure." },
+  },
+};
+
+export function interfaceMessages(...preferences) {
+  for (const preference of preferences) {
+    if (typeof preference !== "string" || !preference) continue;
+    let locale;
+    try {
+      locale = new Intl.Locale(preference);
+    } catch {
+      continue;
+    }
+    if (locale.language === "en") return { language: "en", copy: en };
+    if (locale.language === "zh") {
+      return locale.maximize().script === "Hant"
+        ? { language: "zh-Hant", copy: zhHant }
+        : { language: "zh-Hans", copy: zhHans };
+    }
+  }
+  return { language: "en", copy: en };
+}

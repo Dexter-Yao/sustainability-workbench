@@ -35,8 +35,8 @@ async function scenario(t) {
   const errors = [];
   return {
     url, file, errors,
-    async page(path = "/", viewport = { width: 1360, height: 900 }) {
-      const page = await browser.newPage({ viewport });
+    async page(path = "/", viewport = { width: 1360, height: 900 }, locale = "zh-TW") {
+      const page = await browser.newPage({ viewport, locale });
       page.on("pageerror", (error) => errors.push(error.message));
       await page.goto(url + path);
       t.after(async () => page.close());
@@ -189,12 +189,62 @@ test("export review confirms a batch and still shows a blocked item with a chapt
 test("narrow view keeps chapter navigation and actions within the viewport", async (t) => {
   const run = await scenario(t);
   const viewport = { width: 390, height: 850 };
-  const page = await run.page("/host-probe", viewport);
+  const page = await run.page("/host-probe", viewport, "en-GB");
   const app = page.frameLocator("iframe");
   await heading(app).waitFor();
   assert.deepEqual(await page.locator("iframe").boundingBox(), { x: 0, y: 0, ...viewport });
   assert.equal(await app.locator("html").evaluate((root) => root.scrollWidth), viewport.width);
-  assert.ok(await app.getByRole("button", { name: "匯出前檢查" }).isVisible());
+  const review = app.getByRole("button", { name: "Review before export" });
+  assert.ok(await review.isVisible());
   await screenshot(page, "06-narrow");
+  await review.click();
+  const dialog = app.getByRole("dialog");
+  assert.ok(await dialog.getByRole("button", { name: "Confirm 2 items" }).isVisible());
+  assert.equal(await dialog.evaluate((element) => element.scrollWidth), await dialog.evaluate((element) => element.clientWidth));
+  assert.deepEqual(run.errors, []);
+});
+
+test("browser language localizes controls and review while the report stays in Traditional Chinese", async (t) => {
+  const run = await scenario(t);
+  const cases = [
+    ["en-GB", "en", "Report editor", "Review before export", "Ready to confirm", "Go to paragraph"],
+    ["zh-SG", "zh-Hans", "报告正文", "导出前检查", "可确认事项", "定位正文"],
+    ["zh-HK", "zh-Hant", "報告正文", "匯出前檢查", "可確認事項", "定位正文"],
+    ["fr-CA", "en", "Report editor", "Review before export", "Ready to confirm", "Go to paragraph"],
+  ];
+  for (const [locale, lang, title, review, candidates, jump] of cases) {
+    const page = await run.page("/", undefined, locale);
+    await heading(page).waitFor();
+    assert.equal(await page.locator("html").getAttribute("lang"), lang);
+    assert.equal(await page.title(), title);
+    assert.equal(await heading(page).innerText(), "供應鏈管理");
+    assert.equal(await heading(page).getAttribute("lang"), "zh-Hant");
+    assert.match(await page.locator(governance).innerText(), /《供應商行為準則》/);
+    await page.getByRole("button", { name: review }).click();
+    const dialog = page.getByRole("dialog");
+    assert.ok(await dialog.getByRole("heading", { name: candidates }).isVisible());
+    assert.equal(await dialog.getByRole("button", { name: jump }).count(), 3);
+    assert.match(await dialog.locator("bdi").first().innerText(), /供應商名錄及評核記錄/);
+    if (locale === "en-GB") await screenshot(page, "07-interface-english");
+    if (locale === "zh-SG") await screenshot(page, "08-interface-simplified");
+  }
+  assert.deepEqual(run.errors, []);
+});
+
+test("embedded locale prefers the host and skips an unsupported browser preference", async (t) => {
+  const run = await scenario(t);
+  const page = await run.page("/host-probe?locale=zh-HK", undefined, "en-US");
+  const app = page.frameLocator("iframe");
+  await app.getByRole("button", { name: "匯出前檢查" }).waitFor();
+  assert.equal(await app.locator("html").getAttribute("lang"), "zh-Hant");
+  assert.equal(await page.locator("iframe").getAttribute("title"), "報告正文");
+  const preferenceList = await browser.newPage();
+  t.after(async () => preferenceList.close());
+  await preferenceList.addInitScript(() => {
+    Object.defineProperty(navigator, "languages", { value: ["ja-JP", "zh-Hant-CN"] });
+  });
+  await preferenceList.goto(run.url);
+  await preferenceList.getByRole("button", { name: "匯出前檢查" }).waitFor();
+  assert.equal(await preferenceList.locator("html").getAttribute("lang"), "zh-Hant");
   assert.deepEqual(run.errors, []);
 });
