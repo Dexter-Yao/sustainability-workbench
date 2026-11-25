@@ -120,16 +120,23 @@ independent of the product name, so that renaming the product never breaks anyon
 The database and API addresses (`DATABASE_URL`, `SUPABASE_URL`) already hold local defaults in the
 template and usually need no change.
 
-You also need one model credential. The default is Azure OpenAI:
+You also need one model credential. The built-in Azure OpenAI default expects a deployment named
+`gpt-5.6-luna` on your Azure resource:
 
 ```
 AZURE_OPENAI_API_KEY=...
 AZURE_OPENAI_ENDPOINT=https://<resource-name>.cognitiveservices.azure.com/
 ```
 
-Any OpenAI-compatible service works too (self-hosted vLLM, Ollama, a proxy gateway): uncomment the
-three `OPENAI_COMPAT_*` lines in `.env.example`. No code changes needed. DeepSeek, Zhipu GLM,
-Alibaba Qwen and Moonshot are also registered out of the box — set the matching key.
+For a different OpenAI-compatible Chat Completions endpoint, set `OPENAI_COMPAT_API_KEY`,
+`OPENAI_COMPAT_BASE_URL`, and `OPENAI_COMPAT_MODEL_NAME` in `backend/.env`. To use it by default,
+also set `SUSTAINABILITY_DESK_DEFAULT_MODEL_ID=openai-compatible`. Choose a model that supports
+structured tool calls. Run a small test report before relying on it for a full report.
+
+The built-in DeepSeek preset requests `deepseek-chat`, a [retired model alias](https://api-docs.deepseek.com/updates/).
+The direct Kimi preset requests `kimi-k2-0905-preview`, which the [Kimi model list](https://platform.kimi.com/docs/models)
+marks as retired. For either provider, configure a currently listed model through the OpenAI-compatible
+settings and verify structured tool calls with the chosen endpoint.
 
 ## 4. Run the tests
 

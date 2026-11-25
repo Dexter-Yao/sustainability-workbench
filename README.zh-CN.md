@@ -136,9 +136,9 @@ Sustainability Workbench 是一个开源（MIT）的 Web 应用，用大语言�
 
 ### 支持哪些大模型？
 
-默认 Azure OpenAI。任何 OpenAI 兼容接口都能接入，不用改代码，包括自己部署的 vLLM、Ollama；
-DeepSeek、通义千问（Qwen）、智谱 GLM、Kimi（月之暗面）已内置登记，填上对应密钥即可。生成质量
-取决于所选模型。见 [安装配置](./SETUP.zh-CN.md)。
+默认指向指定名称的 Azure OpenAI 部署。可通过 OpenAI 兼容配置接入自己的模型，包括用 vLLM 或
+Ollama 部署的模型。请选择支持结构化工具调用的模型。配置方法和 DeepSeek、Kimi 直连预设所用模型
+的停用说明见 [安装配置](./SETUP.zh-CN.md)。
 
 ### 数据会离开本机吗？
 

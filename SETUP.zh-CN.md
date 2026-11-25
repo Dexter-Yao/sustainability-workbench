@@ -113,16 +113,22 @@ cp backend/.env.example backend/.env
 
 数据库与 API 地址（`DATABASE_URL`、`SUPABASE_URL`）模板里已经是本机默认值，通常不用改。
 
-还要填一个模型凭据。默认走 Azure OpenAI：
+还要填一个模型凭据。内置 Azure OpenAI 默认配置要求你的 Azure 资源中有名为 `gpt-5.6-luna`
+的部署：
 
 ```
 AZURE_OPENAI_API_KEY=...
 AZURE_OPENAI_ENDPOINT=https://<资源名>.cognitiveservices.azure.com/
 ```
 
-也可以用任何 OpenAI 兼容服务（自建 vLLM、Ollama、代理网关），把 `.env.example` 里
-`OPENAI_COMPAT_*` 三项注释打开即可，不用改代码。DeepSeek、智谱 GLM、阿里通义千问（Qwen）
-与月之暗面（Kimi）也已内置登记，填上对应密钥即可。
+如使用其他 OpenAI 兼容的 Chat Completions 端点，在 `backend/.env` 中设置
+`OPENAI_COMPAT_API_KEY`、`OPENAI_COMPAT_BASE_URL` 和 `OPENAI_COMPAT_MODEL_NAME`。若要将其用作
+默认模型，再设置 `SUSTAINABILITY_DESK_DEFAULT_MODEL_ID=openai-compatible`。请选择支持结构化工具
+调用的模型，先用样例报告验证，再用于完整报告。
+
+内置 DeepSeek 预设请求 `deepseek-chat`，该别名已由[供应商停用](https://api-docs.deepseek.com/updates/)。
+Kimi 直连预设请求 `kimi-k2-0905-preview`，[Kimi 模型列表](https://platform.kimi.com/docs/models)已标注该
+模型下线。使用这两家服务时，通过上述兼容配置指定服务商当前列出的模型，并验证所选端点的结构化工具调用。
 
 ## 4. 跑测试
 

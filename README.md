@@ -158,9 +158,10 @@ your own hardware if you run the model yourself.
 
 ### Which models does it work with?
 
-Azure OpenAI by default. Any OpenAI-compatible endpoint works without code changes, including a
-self-hosted vLLM or Ollama server, and DeepSeek, Qwen, GLM and Kimi (Moonshot) are registered out
-of the box. Output quality depends on the model you choose. See [SETUP.md](./SETUP.md).
+The default targets a named Azure OpenAI deployment. You can select your own deployment through
+the OpenAI-compatible configuration, including a model served by vLLM or Ollama. Choose a model
+that supports structured tool calls. See [SETUP.md](./SETUP.md) for configuration and details
+about the retired model names used by the DeepSeek and direct Kimi presets.
 
 ### Does my data leave my machine?
 
