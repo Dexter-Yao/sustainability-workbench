@@ -103,10 +103,10 @@ def _state_json(state: StoredReportStateV4) -> str:
     )
 
 
-def _require_report_access(connection: sqlite3.Connection, account_id: UUID) -> None:
+def _require_report_edit(connection: sqlite3.Connection, account_id: UUID) -> None:
     context = get_account_context_for_account(connection, account_id)
     if not context.can_edit_existing:
-        raise CapabilityDeniedError("Account 当前不能访问报告")
+        raise CapabilityDeniedError("Account 当前不能编辑报告")
 
 
 def _summary(row: sqlite3.Row) -> ReportSummary:
@@ -240,7 +240,7 @@ async def list_reports(
     """List account-owned reports, with active reports first and the company name projected from V4."""
 
     def read(connection: sqlite3.Connection) -> list[ReportSummary]:
-        _require_report_access(connection, account_id)
+        get_account_context_for_account(connection, account_id)
         rows = connection.execute(
             """
             SELECT r.*, rs.state ->> '$.fields.company_registered_name' AS company_name
@@ -259,7 +259,7 @@ def get_report_summary(
     connection: sqlite3.Connection, account_id: UUID, report_id: UUID
 ) -> ReportSummary:
     """Read metadata for an active report owned by the account."""
-    _require_report_access(connection, account_id)
+    get_account_context_for_account(connection, account_id)
     row = connection.execute(
         "SELECT * FROM reports WHERE id = ? AND account_id = ? AND status = 'active'",
         (str(report_id), str(account_id)),
@@ -273,7 +273,7 @@ def read_lightweight_v4_state(
     connection: sqlite3.Connection, account_id: UUID, report_id: UUID
 ) -> LockedLightweightReportState:
     """Read the authorized V4 snapshot, which stays current within a reserved writer transaction."""
-    _require_report_access(connection, account_id)
+    get_account_context_for_account(connection, account_id)
     row = connection.execute(
         """
         SELECT s.state, s.state_seq, r.title, r.report_type, r.report_profile_id, r.contract_version
@@ -362,6 +362,7 @@ async def put_state(
         raise ValueError(f"Unknown server-owned state fields: {sorted(unknown)}")
 
     def write(connection: sqlite3.Connection) -> int:
+        _require_report_edit(connection, account_id)
         current = read_lightweight_v4_state(connection, account_id, report_id)
         if current.state_seq != base_seq:
             raise StateConflictError(str(report_id), current=current)
@@ -395,7 +396,7 @@ def archive_report(
     """Archive an authorized report and audit it in the caller's write transaction."""
     if not connection.in_transaction:
         raise RuntimeError("Report archival requires an active write transaction")
-    _require_report_access(connection, account_id)
+    get_account_context_for_account(connection, account_id)
     result = connection.execute(
         """
         UPDATE reports SET status = 'archived', updated_at = ?

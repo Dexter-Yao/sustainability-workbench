@@ -382,6 +382,31 @@ async def test_expired_and_missing_grants_preserve_existing_entitlement_rules(
         await reports.get_state(database, owner.account_id, summary.id)
 
 
+@pytest.mark.parametrize(
+    ("status", "starts_at"),
+    [("suspended", "2020-01-01T00:00:00.000000+00:00"), ("active", "2999-01-01T00:00:00.000000+00:00")],
+)
+async def test_edit_restriction_does_not_remove_owned_report_read_access(
+    database: SQLiteDatabase, status: str, starts_at: str
+) -> None:
+    owner = await accounts.ensure_local_owner(database)
+    summary = await _create_report(database, owner.account_id)
+
+    def restrict_edits(connection: sqlite3.Connection) -> None:
+        connection.execute("UPDATE accounts SET status = ? WHERE id = ?", (status, str(owner.account_id)))
+        connection.execute(
+            "UPDATE account_entitlement_grants SET starts_at = ? WHERE id = ?",
+            (starts_at, str(owner.grant_id)),
+        )
+
+    await database.write(restrict_edits)
+    assert [item.id for item in await reports.list_reports(database, owner.account_id)] == [summary.id]
+    assert (await database.read(partial(reports.get_report_summary, account_id=owner.account_id, report_id=summary.id))).id == summary.id
+    assert (await reports.get_state(database, owner.account_id, summary.id)).state_seq == 1
+    with pytest.raises(CapabilityDeniedError):
+        await reports.put_state(database, owner.account_id, summary.id, {"version": 4}, 1)
+
+
 async def test_competing_creates_cannot_exceed_active_report_limit(
     database: SQLiteDatabase,
 ) -> None:

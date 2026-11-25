@@ -42,6 +42,14 @@
 
 三个会话只用各自的临时应用数据目录、未占用端口和合成资料。共用事务文件、旧卷、`api/app.py`、全局安装说明与验证钩子由主会话维护。切换时先合成报告与任务持久化，再接入启动与会话，通过公开入口验证重启恢复和正式 Word。数据库用例应实际运行，SQLite 阶段不以连接失败跳过。模型任务验收使用合成回放。
 
+## 统一基线后的持久化接线
+
+三个隔离候选已合入 `bcca850`。本机入口可通过 `open_sqlite_workbench` 在一个事务中初始化账户、报告、调度及整份报告生成表，再恢复或开户。数据库以 SQLite 应用标识和 schema 版本识别，遇到已有内容的其他数据库直接拒绝。正式启动器提供当前用户独占的数据目录。[数据库启动](../backend/src/sustainability_desk/persistence/sqlite_workbench.py)
+
+整份报告生成可在 SQLite 保存冻结输入，并在同一个事务中校验账户权益、资料快照标识、租约和已有报告序号。成功提交正文、不可变修订、交付引用和审计事件。导出闸仍有阻断时保存正文和修订，交付物留空。读回可核对报告归属、修订和普通交付物，内部审计件仍走单独的受限入口。当前用合成状态及交付元数据验证。[报告提交与读回](../backend/src/sustainability_desk/persistence/sqlite_report_generations.py)
+
+正式前端、API 和 worker 仍走现有启动流程。下一阶段接入正式资料快照就绪条件、请求幂等、生成 worker、实际 Word 文件的存储及下载。本机会话在正式接入前还需校验浏览器来源独立的凭证，避免同一主机上的其他端口仅凭 Cookie 读取报告。[Cookie 端口边界](https://www.rfc-editor.org/rfc/rfc6265.html#section-8.5)
+
 ### SQLite 后台队列切片
 
 `worker_runs` 持有 File Agent、Image Agent、Mapping 和整份报告生成的调度状态。启动时在报告表之后调用 `create_worker_queue_schema`，其复合外键引用 `reports(id, account_id)`。资料输入、检查点、资料集合快照、生成结果和报告正文由各自的领域持久化拥有。调度模块接收同一个 SQLite 写事务的连接，允许入队与领域输入、回收与事件、完成与领域写入分别原子提交。[SQLite 队列实现](../backend/src/sustainability_desk/persistence/sqlite_worker_queue.py)
