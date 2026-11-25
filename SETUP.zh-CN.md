@@ -125,10 +125,10 @@ AZURE_OPENAI_ENDPOINT=https://<资源名>.cognitiveservices.azure.com/
 `OPENAI_COMPAT_API_KEY`、`OPENAI_COMPAT_BASE_URL` 和 `OPENAI_COMPAT_MODEL_NAME`。若要将其用作
 默认模型，再设置 `SUSTAINABILITY_DESK_DEFAULT_MODEL_ID=openai-compatible`。请选择支持结构化工具
 调用的模型，先用样例报告验证，再用于完整报告。
+资料处理和手动重写均使用此默认值；在生成页显式选择的模型用于当次整报生成。
 
-内置 DeepSeek 预设请求 `deepseek-chat`，该别名已由[供应商停用](https://api-docs.deepseek.com/updates/)。
-Kimi 直连预设请求 `kimi-k2-0905-preview`，[Kimi 模型列表](https://platform.kimi.com/docs/models)已标注该
-模型下线。使用这两家服务时，通过上述兼容配置指定服务商当前列出的模型，并验证所选端点的结构化工具调用。
+直连 DeepSeek 或 Kimi 时，沿用上述兼容配置，填写服务商当前支持的模型。可查询
+[DeepSeek API 更新](https://api-docs.deepseek.com/updates/)和 [Kimi 模型列表](https://platform.kimi.com/docs/models)。
 
 ## 4. 跑测试
 

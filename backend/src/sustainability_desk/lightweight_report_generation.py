@@ -26,10 +26,7 @@ from sustainability_desk.accounts.service import (
     report_capabilities,
 )
 from sustainability_desk.accounts.entitlement_profiles import ReportScopeKind
-from sustainability_desk.llm.model_registry import (
-    DEFAULT_MODEL_ID,
-    resolve_selected_model_id,
-)
+from sustainability_desk.llm.model_registry import resolve_selected_model_id
 from sustainability_desk.accounts.report_execution_scope import EffectiveReportScope
 from sustainability_desk.contract.report_generation import (
     CreateReportGenerationRequest,
@@ -155,7 +152,6 @@ from sustainability_desk.report_review_packages import (
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_ARTIFACT_ROOT = REPOSITORY_ROOT / "backend" / "out" / "report_artifacts"
-DEFAULT_REPORT_MODEL_ID = DEFAULT_MODEL_ID
 
 logger = logging.getLogger(__name__)
 

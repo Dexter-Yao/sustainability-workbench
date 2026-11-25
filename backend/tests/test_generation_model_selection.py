@@ -48,6 +48,23 @@ def test_registered_but_unconfigured_model_is_not_selectable() -> None:
     assert model_is_selectable(get_spec(COMPAT)) is False
 
 
+@pytest.mark.parametrize(
+    ("model_id", "credential_name"),
+    [
+        ("deepseek-chat", "DEEPSEEK_API_KEY"),
+        ("moonshot-kimi-k2", "MOONSHOT_API_KEY"),
+    ],
+)
+def test_retired_direct_models_are_not_selectable(
+    model_id: str, credential_name: str, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(credential_name, "test-key")
+
+    assert model_id not in selectable_generation_model_ids()
+    with pytest.raises(ModelSelectionError, match="不可选"):
+        resolve_selected_model_id(model_id)
+
+
 def test_key_alone_enables_compatible_endpoint(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -132,11 +132,12 @@ For a different OpenAI-compatible Chat Completions endpoint, set `OPENAI_COMPAT_
 `OPENAI_COMPAT_BASE_URL`, and `OPENAI_COMPAT_MODEL_NAME` in `backend/.env`. To use it by default,
 also set `SUSTAINABILITY_DESK_DEFAULT_MODEL_ID=openai-compatible`. Choose a model that supports
 structured tool calls. Run a small test report before relying on it for a full report.
+Material processing and manual rewrites use this default. An explicit model choice applies to the
+whole-report run started with that choice.
 
-The built-in DeepSeek preset requests `deepseek-chat`, a [retired model alias](https://api-docs.deepseek.com/updates/).
-The direct Kimi preset requests `kimi-k2-0905-preview`, which the [Kimi model list](https://platform.kimi.com/docs/models)
-marks as retired. For either provider, configure a currently listed model through the OpenAI-compatible
-settings and verify structured tool calls with the chosen endpoint.
+For DeepSeek or a direct Kimi connection, use these same OpenAI-compatible settings with a model
+supported by the provider. See the [DeepSeek API updates](https://api-docs.deepseek.com/updates/) and
+[Kimi model list](https://platform.kimi.com/docs/models).
 
 ## 4. Run the tests
 

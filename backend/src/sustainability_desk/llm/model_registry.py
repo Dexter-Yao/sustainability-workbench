@@ -143,17 +143,6 @@ REGISTRY: dict[str, ModelSpec] = {
         id="kimi-k2.7-code", provider=Provider.OPENAI_COMPAT, model_name="kimi-k2.7-code", vendor="dashscope",
         api_key_env="DASHSCOPE_API_KEY", base_url=_DASHSCOPE, base_url_env="DASHSCOPE_BASE_URL", thinking=True,
     ),
-    # 其他常见服务商的兼容端点：默认地址已登记，配好对应密钥即可用。
-    "deepseek-chat": ModelSpec(
-        id="deepseek-chat", provider=Provider.OPENAI_COMPAT, model_name="deepseek-chat", vendor="deepseek",
-        api_key_env="DEEPSEEK_API_KEY", base_url="https://api.deepseek.com/v1",
-        base_url_env="DEEPSEEK_BASE_URL",
-    ),
-    "moonshot-kimi-k2": ModelSpec(
-        id="moonshot-kimi-k2", provider=Provider.OPENAI_COMPAT, model_name="kimi-k2-0905-preview",
-        vendor="moonshot", api_key_env="MOONSHOT_API_KEY", base_url="https://api.moonshot.cn/v1",
-        base_url_env="MOONSHOT_BASE_URL",
-    ),
     "zhipu-glm-4.6": ModelSpec(
         id="zhipu-glm-4.6", provider=Provider.OPENAI_COMPAT, model_name="glm-4.6", vendor="zhipu",
         api_key_env="ZHIPU_API_KEY", base_url="https://open.bigmodel.cn/api/paas/v4",

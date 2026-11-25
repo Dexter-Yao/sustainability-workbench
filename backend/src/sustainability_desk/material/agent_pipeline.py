@@ -25,7 +25,7 @@ from sustainability_desk.accounts.service import (
     effective_report_scope,
     get_account_context_for_account,
 )
-from sustainability_desk.llm.model_registry import DEFAULT_MODEL_ID
+from sustainability_desk.llm.model_registry import resolve_default_model_id
 from sustainability_desk.llm.prompt_profiles import load_prompt_profile
 from sustainability_desk.llm.ai_observability import (
     create_observation_run,
@@ -91,9 +91,6 @@ FILE_AGENT_HARNESS_VERSION = "sustainability_desk.file-agent-harness.v9"
 MAPPING_HARNESS_VERSION = "sustainability_desk.mapping-agent-harness.v8"
 IMAGE_AGENT_HARNESS_VERSION = "sustainability_desk.image-agent-harness.v2"
 MAPPING_POLICY_ID = "lightweight-material-selection@1"
-DEFAULT_FILE_AGENT_MODEL_ID = DEFAULT_MODEL_ID
-DEFAULT_MAPPING_MODEL_ID = DEFAULT_MODEL_ID
-DEFAULT_IMAGE_AGENT_MODEL_ID = DEFAULT_MODEL_ID
 
 # ---- 链路阶段声明（与使用处同址，导入即登记；spec 决策点 B）----
 _PIPELINE_SCOPES: tuple[ReportScopeKind, ...] = ("full_simplified",)
@@ -437,7 +434,6 @@ async def process_one_file_agent_run(
     *,
     storage: MaterialStorageClient,
     worker_id: str,
-    model_id: str = DEFAULT_FILE_AGENT_MODEL_ID,
     report_id: UUID | None = None,
 ) -> bool:
     """领取并执行一个 File Agent 节点；失败也保存 typed receipt。"""
@@ -478,6 +474,7 @@ async def process_one_file_agent_run(
             # 卸载到线程池,避免阻塞并发 worker 的事件循环。模型 tool loop 内的
             # 解析由 pydantic_ai 对同步工具自动经 executor 执行,无需额外处理。
             await asyncio.to_thread(workspace.restore, lease.checkpoint)
+        model_id = resolve_default_model_id()
         observation = create_observation_run(
             FILE_AGENT_STAGE,
             model_id=model_id,
@@ -572,7 +569,6 @@ async def process_one_image_agent_run(
     *,
     storage: MaterialStorageClient,
     worker_id: str,
-    model_id: str = DEFAULT_IMAGE_AGENT_MODEL_ID,
     report_id: UUID | None = None,
 ) -> bool:
     """领取并执行一个 Image Agent 节点；成功时同一事务内提升为 confirmed 排版素材证据资产。
@@ -617,6 +613,7 @@ async def process_one_image_agent_run(
         context = lease.context.model_copy(
             update={"image_width_px": width_px, "image_height_px": height_px}
         )
+        model_id = resolve_default_model_id()
         observation = create_observation_run(
             IMAGE_AGENT_STAGE,
             model_id=model_id,
@@ -878,7 +875,6 @@ async def process_one_mapping_run(
     *,
     storage: MaterialStorageClient,
     worker_id: str,
-    model_id: str = DEFAULT_MAPPING_MODEL_ID,
     report_id: UUID | None = None,
     scope_id: str | None = None,
 ) -> bool:
@@ -899,7 +895,8 @@ async def process_one_mapping_run(
             report_id=lease.report_id,
             required_capability="material_agent",
         )
-    except Exception as error:  # noqa: BLE001 - 无权限时终结已领取租约
+        model_id = resolve_default_model_id()
+    except Exception as error:  # noqa: BLE001 - Finalize the lease if preflight fails.
         await pipeline_dal.fail_mapping_run(
             pool,
             run_id=lease.run_id,

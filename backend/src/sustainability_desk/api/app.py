@@ -56,7 +56,7 @@ from sustainability_desk.export.normalize_template import normalize_template
 from sustainability_desk.observability.registry import Stage, register_stage
 from sustainability_desk.observability.stages import open_stage
 from sustainability_desk.llm.ai_observability import create_observation_run, observe_generation
-from sustainability_desk.llm.model_registry import DEFAULT_MODEL_ID
+from sustainability_desk.llm.model_registry import resolve_default_model_id
 from sustainability_desk.llm.prompts import generation_blocks
 from sustainability_desk.api.auth import CurrentUser
 from sustainability_desk.api.account_router import router as account_router
@@ -118,7 +118,6 @@ from sustainability_desk.runtime_environment import (
     runtime_environment,
 )
 
-PRODUCT_MODEL_ID = DEFAULT_MODEL_ID
 LOCAL_FRONTEND_ORIGINS = [
     "http://localhost:3000",
     "http://127.0.0.1:3000",
@@ -595,7 +594,7 @@ async def _product_generation(
     """包围一次产品生成任务，并保证成功或失败都尝试更新数据库聚合。"""
     run = create_observation_run(
         stage,
-        model_id=PRODUCT_MODEL_ID,
+        model_id=resolve_default_model_id(),
         workload_kind="product_generation",
         report_id=str(report_id),
         block_id=block_id,
@@ -813,7 +812,7 @@ async def generate_section(
                 ):
                     company_summary = await derive_company_business_summary(
                         canonical,
-                        model_id=PRODUCT_MODEL_ID,
+                        model_id=observation.modelId,
                         observation=observation,
                     )
                     if company_summary:
@@ -822,7 +821,7 @@ async def generate_section(
                 canonical,
                 section_key=section_key,
                 n=1,
-                model_id=PRODUCT_MODEL_ID,
+                model_id=observation.modelId,
                 observation=observation,
                 # 与报告级生成同一取值：空表按受控省略处理，门控块带着冻结决定进生成。
                 empty_table_policy="omit",
@@ -985,7 +984,7 @@ async def generate_module_titles(
         try:
             generated = await generate_report_module_titles(
                 canonical,
-                model_id=PRODUCT_MODEL_ID,
+                model_id=observation.modelId,
                 observation=observation,
             )
         except ValueError as exc:

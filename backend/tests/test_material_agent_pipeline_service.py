@@ -2,7 +2,13 @@
 # ABOUTME: worker 不以冻结 scope 或 scope_id 持续授权；必须与当前 Report revision 的任务装配完全一致。
 from __future__ import annotations
 
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
+
 import pytest
+
+from knowledge_package_fixtures import SSE_PACKAGE
 
 
 
@@ -100,3 +106,45 @@ async def test_file_worker_requeues_transient_error_and_terminates_entitlement_e
     assert await service.process_one_file_agent_run(None, storage=object(), worker_id="w1")
     assert captured["retryable_failure"] is False
     assert captured["result"].receipt.failure_code == "AccountEntitlementError"
+
+
+@pytest.mark.asyncio
+async def test_file_worker_uses_configured_default_for_execution_and_trace(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from uuid import uuid4
+
+    import sustainability_desk.material.agent_pipeline as service
+    from sustainability_desk.runtime_environment import RuntimeEnvironment
+
+    lease = _file_agent_lease(uuid4())
+    monkeypatch.setenv("SUSTAINABILITY_DESK_DEFAULT_MODEL_ID", "openai-compatible")
+    monkeypatch.setattr(
+        "sustainability_desk.runtime_environment.runtime_environment",
+        lambda: RuntimeEnvironment(observability_root=tmp_path),
+    )
+    monkeypatch.setattr(service.pipeline_dal, "claim_file_agent_run", AsyncMock(return_value=lease))
+    monkeypatch.setattr(service.pipeline_dal, "finish_file_agent_run", AsyncMock())
+    monkeypatch.setattr(
+        service.pipeline_dal,
+        "unfinished_file_agent_work",
+        AsyncMock(return_value=service.pipeline_dal.UnfinishedFileAgentWork(in_flight_count=1)),
+    )
+    monkeypatch.setattr(
+        service,
+        "_assert_pipeline_scope",
+        AsyncMock(return_value=SimpleNamespace(kind="full_simplified", knowledge_package=SSE_PACKAGE)),
+    )
+    monkeypatch.setattr(
+        service.material_dal,
+        "get_source",
+        AsyncMock(return_value=SimpleNamespace(object_path="sample.docx", size_bytes=12)),
+    )
+    storage = SimpleNamespace(download=AsyncMock(return_value=b"sample bytes"))
+    run_agent = AsyncMock(side_effect=TimeoutError)
+    adapter = Mock(return_value=SimpleNamespace(run=run_agent))
+    monkeypatch.setattr(service, "FileUnderstandingAgentAdapter", adapter)
+
+    assert await service.process_one_file_agent_run(None, storage=storage, worker_id="w1")
+    assert adapter.call_args.kwargs["model_id"] == "openai-compatible"
+    assert run_agent.await_args.kwargs["observation"].modelId == "openai-compatible"
