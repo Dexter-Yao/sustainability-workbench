@@ -19,6 +19,7 @@ const report: Report = {
   knowledgePackageId: "sse_zh_hans",
   title: "t",
   fields: {},
+  intakeItems: [],
   sections: [
     {
       key: "waste_management",

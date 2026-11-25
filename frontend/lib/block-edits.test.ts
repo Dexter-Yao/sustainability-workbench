@@ -9,7 +9,7 @@ import {
   EMPTY_EDIT_LOG,
   inlineText,
   redoEdit,
-  revertBlockTextEdit,
+  revertEdit,
   undoEdit,
 } from "./block-edits";
 import type { Report } from "./schema";
@@ -51,7 +51,7 @@ describe("block edits", () => {
 
     const log = commitEdit(EMPTY_EDIT_LOG, edit);
     const undone = undoEdit(log)!;
-    expect(inlineText(revertBlockTextEdit(edited, undone.edit).sections[0].blocks[0].content)).toBe("旧正文");
+    expect(inlineText(revertEdit(edited, undone.edit).sections[0].blocks[0].content)).toBe("旧正文");
     expect(undone.log).toEqual({ past: [], future: [edit] });
 
     const redone = redoEdit(undone.log)!;

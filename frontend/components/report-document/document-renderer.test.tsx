@@ -73,7 +73,13 @@ const report: Report = {
 };
 
 function renderDocument(overrides: Partial<Parameters<typeof ReportProvider>[0]> = {}) {
-  const actions = { selectBlock: vi.fn(), beginEdit: vi.fn(), commitEdit: vi.fn(), cancelEdit: vi.fn() };
+  const actions = {
+    selectBlock: vi.fn(),
+    beginEdit: vi.fn(),
+    commitEdit: vi.fn(),
+    commitTableEdit: vi.fn(),
+    cancelEdit: vi.fn(),
+  };
   const view = render(
     <ReportProvider
       report={report}
