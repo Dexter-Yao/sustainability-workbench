@@ -176,7 +176,7 @@ describe("ReportGenerationView", () => {
         ],
       }),
     );
-    const deliveryIndex = html.indexOf("下载交付物");
+    const deliveryIndex = html.indexOf("生成时的文件");
     const progressIndex = html.indexOf("当前进度");
     expect(deliveryIndex).toBeGreaterThan(-1);
     expect(progressIndex).toBeGreaterThan(-1);
@@ -207,7 +207,7 @@ describe("ReportGenerationView", () => {
       }),
     );
     const actionIndex = html.indexOf("需要你处理");
-    const deliveryIndex = html.indexOf("下载交付物");
+    const deliveryIndex = html.indexOf("生成时的文件");
     expect(actionIndex).toBeGreaterThan(-1);
     expect(deliveryIndex).toBeGreaterThan(actionIndex);
     expect(html).not.toContain("gs-delivery-enter");
@@ -266,11 +266,11 @@ describe("ReportGenerationView", () => {
         onDownload={vi.fn()}
       />,
     );
-    expect(withUpdate).toContain("资料或填写内容已更新");
+    expect(withUpdate).toContain("报告或资料已更新");
     expect(withUpdate).toContain("更新报告");
 
     const withoutUpdate = render(succeeded);
-    expect(withoutUpdate).not.toContain("资料或填写内容已更新");
+    expect(withoutUpdate).not.toContain("报告或资料已更新");
   });
 
   it("进度投影对异常计数做显示层边界收敛", () => {

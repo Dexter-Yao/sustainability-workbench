@@ -6,14 +6,14 @@
       生成验收材料到 backend/out/manual-acceptance/<今天>/：
       01-基本信息.md · 04-上传文件/（corpus 拷贝）· 05-上传文件说明清单.md
 
-  uv run --directory backend python ../scripts/dev/acceptance_data.py workbooks [--report-id <uuid>]
+  uv run --directory backend python ../scripts/dev/acceptance_data.py workbooks --report-id <uuid>
       预先产出两份已填好的模板到材料目录（02-重要性评分表-已填写.xlsx /
       03-ESG定量信息-已填写.xlsx），与 01/04/05 一起备齐，用户按自己的节奏在页面
       填完基本信息后直接「导入」，全程无需等待任何命令。
       原理：模板指纹绑定 reportId 与基本信息三字段（报告年份/科技伦理答案/公司注册名），
       本命令按「用户照 01-基本信息.md 填完后」的预期状态本地生成模板——用户填的值与
-      脚本预测的值同源于同一份 fixture，指纹必然一致。reportId 经只读 API 取当前账号
-      created_at 最新的 active 报告（凭据走 Keychain 受控账号），不写入任何报告数据。
+      脚本预测的值同源于同一份 fixture，指纹必然一致。命令使用显式传入的合成报告 ID，
+      在本机生成可导入工作簿。
       仅当用户新建了另一份报告、或偏离 01 文档改动上述三字段时才需重跑。
 
   uv run --directory backend python ../scripts/dev/acceptance_data.py fill <评分模板.xlsx> <定量模板.xlsx>
@@ -103,7 +103,7 @@ def cmd_prepare(out_dir: Path | None) -> None:
 
 ## 披露准则
 
-保持默认（上交所指引），不勾选港交所补充。
+新建报告时选择上交所指引和简体中文。
 
 ## 适用范围（必填）
 

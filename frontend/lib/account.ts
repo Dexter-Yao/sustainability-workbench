@@ -11,13 +11,9 @@ export interface AccountCapabilities extends ReportCapabilitiesResponse {
 export interface AccountSnapshot {
   account: {
     id: string;
-    email: string | null;
-    organization_name: string | null;
     status: string;
-    registered_at: string;
-    last_active_at: string | null;
-    /** 首次引导 coach mark 的已读步骤集（design.md §6.1）；旧后端缺省时视为空。 */
-    onboarding_seen?: string[];
+    /** Acknowledged onboarding steps. See design.md §6.1. */
+    onboarding_seen: string[];
   };
   capabilities: AccountCapabilities;
 }

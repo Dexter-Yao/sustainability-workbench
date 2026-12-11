@@ -27,6 +27,8 @@ async function start(port = "0") {
     env: {
       ...process.env,
       SUSTAINABILITY_DESK_DATA_DIR: scratch,
+      SUSTAINABILITY_DESK_MODEL_SETTINGS_PATH: join(scratch, "settings", "model.json"),
+      SUSTAINABILITY_DESK_DEFAULT_MODEL_ID: "",
       SUSTAINABILITY_DESK_OBSERVABILITY_ROOT: join(scratch, "observability"),
       SUSTAINABILITY_DESK_OTLP_TRACES_ENDPOINT: "",
     },
@@ -107,7 +109,7 @@ try {
   await capture(page, "invalid-grant");
 
   const first = await openAccount(page, server.launch);
-  assert.equal(first.account.email, null);
+  assert.deepEqual(first.account, { id: first.account.id, status: "active", onboarding_seen: [] });
   const [cookie] = await context.cookies(`${origin}/api/account`);
   assert.equal(cookie.httpOnly, true);
   assert.equal(cookie.sameSite, "Strict");
@@ -117,7 +119,7 @@ try {
 
   const created = await context.request.post("/api/reports", {
     headers: { Origin: origin, [proofHeader]: first.proof },
-    data: { title, data_classification: "synthetic" },
+    data: { title },
   });
   assert.equal(created.status(), 201);
   const report = await created.json();
@@ -127,6 +129,21 @@ try {
   await expect(page).toHaveURL(/\/reports#reports$/);
   await expect(page.getByText(title, { exact: true })).toBeVisible();
   await capture(page, "report-list");
+  await page.getByRole("button", { name: "账户菜单" }).click();
+  await page.getByRole("menuitem", { name: "模型设置" }).click();
+  await expect(page).toHaveURL(/\/settings\/model$/);
+  await page.getByRole("button", { name: "添加模型配置" }).click();
+  await page.getByLabel("服务商的模型标识", { exact: true }).fill("gpt-5.6-luna");
+  await page.getByLabel("API Key", { exact: true }).fill("synthetic-openai-key");
+  await page.getByRole("button", { name: "添加模型配置" }).click();
+  const secondProfile = page.getByRole("group", { name: "模型配置 2" });
+  await secondProfile.getByRole("combobox").selectOption("deepseek");
+  await secondProfile.getByLabel("服务商的模型标识", { exact: true }).fill("deepseek-v4-flash");
+  await secondProfile.getByLabel("API Key", { exact: true }).fill("synthetic-deepseek-key");
+  await page.getByRole("button", { name: "保存模型配置" }).click();
+  await expect(page.getByText("设置已保存。", { exact: false })).toBeVisible();
+  await expect(page.getByLabel("API Key", { exact: true }).first()).toHaveValue("");
+  await capture(page, "model-settings");
   const secondTab = await context.newPage();
   await secondTab.goto("/reports");
   await expect(secondTab).toHaveURL(/\/login$/);
@@ -148,6 +165,15 @@ try {
   assert.equal(stored.status(), 200);
   assert.equal((await stored.json()).state_seq, 1);
   await expect(page).toHaveURL(/\/intake\/info$/);
+  const modelSettings = await context.request.get("/api/runtime/model-settings", { headers: { [proofHeader]: reopened.proof } });
+  assert.equal(modelSettings.status(), 200);
+  const selection = await modelSettings.json();
+  assert.equal(selection.pending_restart, false);
+  assert.deepEqual(selection.profiles.map((profile) => profile.provider), ["openai", "deepseek"]);
+  const modelsResponse = await context.request.get("/api/reports/generation-models", { headers: { [proofHeader]: reopened.proof } });
+  assert.equal(modelsResponse.status(), 200);
+  const models = await modelsResponse.json();
+  assert.equal(selection.active_model_names[models.default_model_id], "gpt-5.6-luna");
   await page.goto("/reports");
   await expect(page.getByText(title, { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "账户菜单" }).click();
@@ -155,7 +181,7 @@ try {
   await expect(page).toHaveURL(/\/login$/);
   assert.equal((await context.request.get("/api/account", { headers: { [proofHeader]: reopened.proof } })).status(), 401);
   await capture(page, "signed-out");
-  console.log(`Passed ${engine} standalone launch, tab isolation, report recovery and sign-out.`);
+  console.log(`Passed ${engine} standalone launch, tab isolation, report recovery, model settings and sign-out.`);
 } finally {
   try {
     await browser?.close();

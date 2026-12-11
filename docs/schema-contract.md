@@ -282,7 +282,7 @@ worker 使用租约从未完成
 
 显式生成冻结输入、`MaterialSetSnapshot`、Profile 和报告合同。生成结果或明确处置随 `ReportRevision` 保存。
 有导出阻断时依然保存正文与修订，交付物留空。新的资料上传和 Mapping 结果等到下一次生成才进入正文。
-生成页下载该运行保存的 Word。正文检查和手动导出读取用户当前提交的报告投影，并以服务端状态及图片处理后再诊断。见[报告生成](../backend/src/sustainability_desk/lightweight_report_generation.py)和[手动导出](../backend/src/sustainability_desk/api/app.py)。
+生成页下载该运行保存的 Word。正文检查和手动导出读取用户当前提交的报告投影，并以服务端状态及图片处理后再诊断。见[报告生成](../backend/src/sustainability_desk/report_generation.py)和[手动导出](../backend/src/sustainability_desk/api/app.py)。
 
 - 自动生成的正式 Word、审阅 Word 和内部审计包绑定同一修订及渲染指纹。两份 Word 共用 `DocumentRenderPlan`。
   封面、审阅说明和目录在正文之前，正文从「关于本报告」第 1 页开始。
@@ -536,3 +536,4 @@ Block revision → Artifact」。用户结构化输入走自己的事实分支�
 - `report_events` 按 `event_type` 区分业务操作和[本机排障事件](./account-system.md#本机排障)。正文生成成功或用户编辑后的有效内容统一为 `ready`。
 - `/api/export?report_id=` 将成功的 Word 文件存入本机 `objects/exports`。审计记录内容指纹和字节数，文件存储失败时允许下载并记录 `archived=false`。
 - 账户能力、报告范围、启动授权和整节生成批次见[账户文档](./account-system.md)。
+- 本机模型配置由 `llm/local_settings.py` 持有。经本机会话调用 `GET /api/runtime/model-settings` 读取已保存配置、默认项和生效状态。`PUT /api/runtime/model-settings` 带读取到的版本保存整套配置，版本冲突时重新读取。新配置或变更服务地址必须提供密钥。凭据只写入本机设置文件，API 返回配置状态。启动时如有待执行或进行中的模型任务，沿用其活动配置，待任务结束后重启应用已保存的配置。

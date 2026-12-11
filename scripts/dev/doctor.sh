@@ -48,8 +48,4 @@ fi
 [[ -d "$HOME/Library/Caches/ms-playwright" || -d "$HOME/.cache/ms-playwright" ]] \
   || echo "Note: Playwright browsers are not installed (~540 MB). 'npm run test:e2e' will fail; run 'npx playwright install chromium' when you need it."
 
-if [[ ! -f backend/.env ]]; then
-  echo "Note: configure a model in backend/.env before running generation (see SETUP.md)."
-fi
-
 echo "Local development preflight passed"

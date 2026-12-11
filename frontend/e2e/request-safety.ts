@@ -5,12 +5,11 @@ import type { Page } from "@playwright/test";
 const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 const READ_ONLY_POST_PATHS = [
   /^\/api\/plan$/,
+  /^\/api\/assessment\/matrix$/,
   /^\/api\/reports\/[^/]+\/diagnose$/,
   /^\/api\/reports\/[^/]+\/sections\/[^/]+\/generation-freshness$/,
-  // 产品观测（page-reached / page-error）不是业务写入：payload 是受控枚举、不承载用户数据，
-  // 只往 report_events 落一条观测事件，不改报告、资料或账户状态。且由 AppShell 在每个报告上下文页面自动上报，
-  // 浏览器旅程无法回避——阻断它只会让只读用例误报「产生了业务写入」。
-  /^\/api\/reports\/[^/]+\/telemetry\/(page-reached|page-error)$/,
+  // Browser error diagnostics append a local event without changing report or account state.
+  /^\/api\/reports\/[^/]+\/telemetry\/page-error$/,
 ];
 
 const workbenchOrigin = new URL(

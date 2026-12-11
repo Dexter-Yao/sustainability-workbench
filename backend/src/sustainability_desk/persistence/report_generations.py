@@ -319,7 +319,7 @@ def enqueue_frozen_report_generation(
     if not inputs.model_id.strip():
         raise ValueError("A frozen report generation requires a model")
     _require_generation_access(connection, run.account_id, run.report_id)
-    current = reports.read_lightweight_v4_state(connection, run.account_id, run.report_id)
+    current = reports.read_report_snapshot(connection, run.account_id, run.report_id)
     if current.state_seq != inputs.base_report_state_seq:
         raise ReportGenerationConflictError("报告输入已变化，请刷新后重新生成")
     if connection.execute(
@@ -786,7 +786,7 @@ async def claim_generation(
             run = WorkerRun(record.run_id, "report_generation", record.account_id, record.report_id)
             try:
                 _require_generation_access(connection, run.account_id, run.report_id)
-                state = reports.read_lightweight_v4_state(connection, run.account_id, run.report_id)
+                state = reports.read_report_snapshot(connection, run.account_id, run.report_id)
                 readiness = (
                     _snapshot_readiness(connection, run, record.material_set_snapshot_id)
                     if state.state_seq == record.base_report_state_seq else "outdated"

@@ -25,7 +25,7 @@ from pydantic_ai.profiles.openai import OpenAIModelProfile
 from pydantic_ai.providers.azure import AzureProvider
 from pydantic_ai.providers.openai import OpenAIProvider
 
-from sustainability_desk.llm.model_registry import DEFAULT_MODEL_ID, ModelSpec, Provider, get_spec
+from sustainability_desk.llm.model_registry import DEFAULT_MODEL_ID, ModelSpec, Provider, get_spec, model_api_key
 from sustainability_desk.llm.provider_transport import record_provider_http_send
 
 logger = logging.getLogger(__name__)
@@ -62,9 +62,9 @@ def _profile(spec: ModelSpec) -> OpenAIModelProfile | None:
 def build_model(model_id: str = DEFAULT_MODEL_ID) -> Model:
     """按模型 id 构造 Pydantic AI 模型；每 id 一个实例（复用底层 HTTP 客户端），并发与评测共享。"""
     spec = get_spec(model_id)
-    api_key = os.environ.get(spec.api_key_env)
+    api_key = model_api_key(spec)
     if not api_key:
-        raise ValueError(f"模型 {spec.id} 的密钥环境变量 {spec.api_key_env} 未配置")
+        raise ValueError(f"No API credential is configured for model {spec.id}")
     model_name = spec.resolve_model_name()
     if spec.provider is Provider.AZURE_OPENAI:
         endpoint = os.environ.get(spec.azure_endpoint_env or "")
@@ -80,8 +80,9 @@ def build_model(model_id: str = DEFAULT_MODEL_ID) -> Model:
             profile=_profile(spec),
         )
     base_url = spec.resolve_base_url()
-    logger.info("模型 %s → %s @ %s", model_id, model_name, base_url)
-    return OpenAIChatModel(
+    logger.info("模型 %s → %s", model_id, model_name)
+    model_class = OpenAIResponsesModel if spec.provider is Provider.OPENAI else OpenAIChatModel
+    return model_class(
         model_name,
         provider=OpenAIProvider(
             base_url=base_url, api_key=api_key,

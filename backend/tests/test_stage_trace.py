@@ -11,7 +11,7 @@ from sustainability_desk.observability.stage_trace import (
     stage_trace_path,
 )
 from sustainability_desk.observability.stages import open_stage
-from sustainability_desk.lightweight_report_generation import (
+from sustainability_desk.report_generation import (
     EXPORT_GATE_STAGE,
     REPORT_GENERATION_STAGE,
 )

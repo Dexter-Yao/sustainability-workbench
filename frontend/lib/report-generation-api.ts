@@ -1,4 +1,4 @@
-// ABOUTME: 轻量版报告级显式生成、真实运行轮询与客户交付物下载的受保护 API 客户端。
+// ABOUTME(en): Starts and polls report generation and downloads generated Word files.
 // ABOUTME: 所有响应先经后端同源合同解析；浏览器不推断内部阶段，也不请求内部审计包。
 
 import { localApiFetch } from "./local-session";
@@ -12,7 +12,7 @@ import type {
 
 export type ReportGeneration = ReportGenerationProjection;
 export type ReportGenerationArtifact = ReportArtifactProjection;
-export type CustomerReportGenerationArtifact = ReportArtifactProjection & {
+export type DownloadableReportArtifact = ReportArtifactProjection & {
   kind: "word" | "review";
 };
 export interface ReportGenerationIntent {
@@ -52,11 +52,11 @@ function reportUrl(reportId: string, suffix: string): string {
   return `/api/reports/${encodeURIComponent(reportId)}${suffix}`;
 }
 
-function parseCustomerReportGeneration(value: unknown): ReportGeneration {
+function parseGenerationForDisplay(value: unknown): ReportGeneration {
   const generation = parseReportGeneration(value);
   return {
     ...generation,
-    artifacts: customerVisibleArtifacts(generation),
+    artifacts: downloadableGenerationArtifacts(generation),
   };
 }
 
@@ -79,7 +79,7 @@ export async function createReportGeneration(
   if (!response.ok) {
     throw await parseErrorResponse(response, "无法发起报告生成");
   }
-  return parseCustomerReportGeneration(await response.json());
+  return parseGenerationForDisplay(await response.json());
 }
 
 export async function fetchLatestReportGeneration(
@@ -91,7 +91,7 @@ export async function fetchLatestReportGeneration(
   if (!response.ok) {
     throw await parseErrorResponse(response, "无法读取最新报告生成记录");
   }
-  return parseCustomerReportGeneration(await response.json());
+  return parseGenerationForDisplay(await response.json());
 }
 
 export async function fetchReportGeneration(
@@ -105,7 +105,7 @@ export async function fetchReportGeneration(
   if (!response.ok) {
     throw await parseErrorResponse(response, "无法读取报告生成进度");
   }
-  return parseCustomerReportGeneration(await response.json());
+  return parseGenerationForDisplay(await response.json());
 }
 
 export function isReportGenerationActive(
@@ -114,11 +114,11 @@ export function isReportGenerationActive(
   return status === "queued" || status === "running";
 }
 
-export function customerVisibleArtifacts(
+export function downloadableGenerationArtifacts(
   generation: ReportGeneration,
-): CustomerReportGenerationArtifact[] {
+): DownloadableReportArtifact[] {
   return generation.artifacts.filter(
-    (artifact): artifact is CustomerReportGenerationArtifact => (
+    (artifact): artifact is DownloadableReportArtifact => (
       artifact.kind === "word" || artifact.kind === "review"
     ),
   );

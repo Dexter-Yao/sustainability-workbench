@@ -1,4 +1,4 @@
-// ABOUTME: 报告级真实运行记录的用户友好进度、异常与客户交付物只读视图。
+// ABOUTME(en): Renders report-generation progress, issues and downloadable files.
 // ABOUTME: 运行记录是定高滚动框并自动跟随最新事件（用户上翻时不打断），页面主体不随事件增多变长。
 // ABOUTME: 版面顺序由运行状态派生：成功且有交付物时交付区升到页首，用户无须下滚。
 // ABOUTME: 组件直接展示服务端事件文案，不识别内部生成阶段，且永不渲染 internal_audit。
@@ -15,7 +15,7 @@ import { Button } from "@/components/ui/Button";
 import { Collapse } from "@/components/ui/Collapse";
 import { StatusDot, type StatusDotKind } from "@/components/ui/StatusDot";
 import {
-  customerVisibleArtifacts,
+  downloadableGenerationArtifacts,
   isReportGenerationActive,
   type ReportGeneration,
   type ReportGenerationArtifact,
@@ -203,7 +203,7 @@ export function ReportGenerationView({
 }) {
   const t = useT();
   const progress = reportGenerationProgress(generation);
-  const customerArtifacts = customerVisibleArtifacts(generation);
+  const downloadableArtifacts = downloadableGenerationArtifacts(generation);
   const actionableEvents = generation.events.filter(
     (event) => event.action_required,
   );
@@ -212,7 +212,7 @@ export function ReportGenerationView({
   // 成功且确有交付物：交付物是用户此刻唯一关心的结果，升到页首直陈；
   // 成功但零交付物（导出闸阻断）保持原顺序——「需要你处理」必须在交付区之前。
   const deliveryFirst =
-    generation.status === "succeeded" && customerArtifacts.length > 0;
+    generation.status === "succeeded" && downloadableArtifacts.length > 0;
 
 const progressSection = (
 
@@ -337,7 +337,7 @@ const progressSection = (
             id="generation-delivery-title"
             style={{ margin: 0, fontSize: "var(--text-section-size)", fontWeight: 600, color: "var(--foreground)" }}
           >
-            {t.generationView.downloadArtifacts}
+            {t.generationView.generatedFiles}
           </h2>
           {updateAvailable ? (
             <p
@@ -353,7 +353,7 @@ const progressSection = (
             </p>
           ) : null}
           <ul className="mt-4 grid gap-3 sm:grid-cols-2">
-            {customerArtifacts.map((artifact) => (
+            {downloadableArtifacts.map((artifact) => (
               <li
                 key={artifact.artifact_id}
                 className="flex items-center gap-4 p-4"
@@ -391,7 +391,7 @@ const progressSection = (
               </li>
             ))}
           </ul>
-          {customerArtifacts.length === 0 ? (
+          {downloadableArtifacts.length === 0 ? (
             <p className="mt-4" style={{ fontSize: "var(--text-label-size)", color: "var(--warning)" }}>
               {actionableEvents.length
                 ? t.generationView.noArtifactsBlocked

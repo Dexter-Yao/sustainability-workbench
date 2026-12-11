@@ -15,6 +15,7 @@ class Provider(str, Enum):
     """模型供应方。"""
 
     AZURE_OPENAI = "azure_openai"        # Azure OpenAI 资源，走 Responses API
+    OPENAI = "openai"
     OPENAI_COMPAT = "openai_compat"      # OpenAI 兼容的 Chat Completions 端点
 
 
@@ -29,7 +30,7 @@ class ModelSpec(BaseModel):
     - tool_choice_required：模型是否支持 tool_choice=required。思考模式的 Qwen 不支持，置 False（改用 auto）。
     - native_structured_output：结构化输出走 json_schema(NativeOutput) 而非 function tool。
     - default_temperature：采样温度；思考/推理模型置 None（不传）。
-    - api_surface：调用面。responses 只对 Azure OpenAI 开放；兼容端点只走 chat_completions。
+    - api_surface：OpenAI 和 Azure OpenAI 使用 Responses，兼容服务使用 Chat Completions。
 
     端点解析：Azure 从 `azure_endpoint_env` 读资源端点；兼容端点优先读 `base_url_env`，
     未配置时退回 `base_url` 字面量。二者至少有一个。模型名同理，`model_name_env` 优先于 `model_name`。
@@ -41,7 +42,7 @@ class ModelSpec(BaseModel):
     model_name: str                          # 供应方侧的模型名或部署名
     model_name_env: str | None = None        # 模型名的环境变量名（优先于 model_name）
     vendor: str                              # 服务商标识（观测投影用），如 azure_openai / dashscope
-    api_key_env: str                         # 仅环境变量名，绝不存值
+    api_key_env: str | None = None           # Environment-backed profiles only
     base_url: str | None = None              # OpenAI 兼容端点的默认地址
     base_url_env: str | None = None          # OpenAI 兼容端点地址的环境变量名（优先于 base_url）
     azure_endpoint_env: str | None = None    # Azure 资源端点的环境变量名
@@ -64,8 +65,9 @@ class ModelSpec(BaseModel):
             if self.base_url or self.base_url_env:
                 raise ValueError(f"模型 {self.id}：Azure OpenAI 不使用 base_url")
         else:
-            if self.api_surface != "chat_completions":
-                raise ValueError(f"模型 {self.id}：兼容端点只允许 chat_completions 调用面")
+            expected = "responses" if self.provider is Provider.OPENAI else "chat_completions"
+            if self.api_surface != expected:
+                raise ValueError(f"Model {self.id} requires the {expected} API surface")
             if not (self.base_url or self.base_url_env):
                 raise ValueError(f"模型 {self.id}：兼容端点必须声明 base_url 或 base_url_env")
         return self
@@ -163,6 +165,24 @@ DEFAULT_MODEL_ID = "luna"
 #: 换环境的人无法复现，故必须能不改源码就切到自己的模型。
 DEFAULT_MODEL_ID_ENV = "SUSTAINABILITY_DESK_DEFAULT_MODEL_ID"
 
+_local_models: dict[str, tuple[ModelSpec, str]] = {}
+_local_default_model_id: str | None = None
+
+
+def install_local_model_catalog(
+    models: dict[str, tuple[ModelSpec, str]], default_model_id: str | None,
+) -> None:
+    """Install the local launcher's immutable set of configured models before starting the worker."""
+    global _local_models, _local_default_model_id
+    _local_models = dict(models)
+    _local_default_model_id = default_model_id
+
+
+def model_api_key(spec: ModelSpec) -> str | None:
+    """Read this model's effective credential without exposing it in its specification."""
+    local = _local_models.get(spec.id)
+    return local[1] if local else os.environ.get(spec.api_key_env or "")
+
 
 def resolve_default_model_id() -> str:
     """解析本次运行的生成默认模型；未设环境变量即用注册表默认。
@@ -176,8 +196,8 @@ def resolve_default_model_id() -> str:
 
     configured = os.environ.get(DEFAULT_MODEL_ID_ENV, "").strip()
     if not configured:
-        return DEFAULT_MODEL_ID
-    if configured not in REGISTRY:
+        return _local_default_model_id or DEFAULT_MODEL_ID
+    if configured not in REGISTRY and configured not in _local_models:
         raise ValueError(
             f"{DEFAULT_MODEL_ID_ENV}={configured!r} 不在模型注册表内；"
             f"可用: {sorted(REGISTRY)}"
@@ -218,7 +238,7 @@ def model_is_selectable(spec: ModelSpec) -> bool:
     只返回布尔值——环境变量名是服务端事实，不进任何用户可见投影。
     """
 
-    if not os.environ.get(spec.api_key_env, "").strip():
+    if not (model_api_key(spec) or "").strip():
         return False
     if spec.provider is Provider.AZURE_OPENAI:
         return bool(os.environ.get(spec.azure_endpoint_env or "", "").strip())
@@ -232,15 +252,18 @@ def selectable_generation_model_ids() -> tuple[str, ...]:
     不是界面上一次点选可以决定的事。
     """
 
-    return tuple(
+    configured = tuple(
         model_id
         for model_id, spec in REGISTRY.items()
         if model_id not in JUDGE_MODEL_IDS and model_is_selectable(spec)
     )
+    return configured + tuple(_local_models)
 
 
 def get_spec(model_id: str) -> ModelSpec:
     """按 id 取 ModelSpec；未注册即 fail-loud。"""
+    if local := _local_models.get(model_id):
+        return local[0]
     if model_id not in REGISTRY:
         raise ValueError(f"未注册模型: {model_id!r}；可用: {sorted(REGISTRY)}")
     return REGISTRY[model_id]

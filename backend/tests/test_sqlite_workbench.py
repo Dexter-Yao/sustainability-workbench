@@ -26,9 +26,7 @@ async def test_concurrent_open_provisions_one_account_and_keeps_owned_reports(tm
         database,
         owner.account_id,
         title="合成报告",
-        report_type="lightweight",
         report_profile_id=SSE_REPORT_PROFILE_ID,
-        data_classification="synthetic",
         contract_version=contract_version(SSE_PACKAGE),
         initial_state=new_report_state(SSE_PACKAGE, today=date(2026, 11, 25)),
     )
@@ -38,7 +36,11 @@ async def test_concurrent_open_provisions_one_account_and_keeps_owned_reports(tm
     assert (await sqlite_reports.get_state(reopened, account.account_id, report.id)).state_seq == 1
 
 
-@pytest.mark.parametrize(("application_id", "user_version"), [(0, 0), (0x53555354, 1), (0x53555354, 2)], ids=["foreign", "partial", "prior"])
+@pytest.mark.parametrize(
+    ("application_id", "user_version"),
+    [(0, 0), (0x53555354, 1), (0x53555354, 2), (0x53555354, 3)],
+    ids=["foreign", "partial", "prior", "previous_workbench"],
+)
 async def test_open_leaves_unsupported_database_intact(tmp_path: Path, application_id: int, user_version: int) -> None:
     path = tmp_path / "existing.sqlite3"
     with closing(sqlite3.connect(path)) as connection, connection:
@@ -75,5 +77,6 @@ async def test_schema_creation_rolls_back_before_retry(
         assert connection.execute("PRAGMA user_version").fetchone() == (0,)
 
     reopened, owner = await sqlite_workbench.open_sqlite_workbench(path)
-    assert owner.email is None
+    assert owner.status == "active"
+    assert owner.onboarding_seen == ()
     assert await sqlite_reports.list_reports(reopened, owner.account_id) == []

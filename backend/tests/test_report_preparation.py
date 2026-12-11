@@ -271,7 +271,7 @@ def test_no_value_reason_placeholders_do_not_count_as_filled_metrics() -> None:
         area for area in projection.areas if area.id == "quantitative_metrics"
     )
     assert metrics_area.status == "optional_empty"
-    assert metrics_area.summary == "尚未填写；不会阻断轻量版生成。"
+    assert metrics_area.summary == "尚未填写，不影响生成报告。"
 
 
 def test_mapping_progress_is_not_described_as_file_understanding() -> None:

@@ -1,4 +1,4 @@
-// ABOUTME: 新建报告时选择报告类型（知识包 = 准则 × 语言）的对话框；清单与默认项均由服务端投影，前端不硬编码。
+// ABOUTME(en): Selects the report standard and language from the server-provided options.
 // ABOUTME: 与 ConfirmDialog 同用原生 <dialog>（焦点陷阱、Esc、遮罩关闭），但承载单选表单而非纯确认语义。
 "use client";
 

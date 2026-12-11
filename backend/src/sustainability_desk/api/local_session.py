@@ -16,7 +16,6 @@ from sustainability_desk.accounts.local_session import LocalSessions
 from sustainability_desk.contract.api_error import ApiErrorDetail, api_error
 from sustainability_desk.contract.contract_version import contract_version
 from sustainability_desk.contract.report_profiles import (
-    DEFAULT_CUSTOMER_REPORT_TYPE,
     default_report_profile_id,
     knowledge_package_for_profile,
 )
@@ -194,7 +193,7 @@ def end_local_session(request: Request) -> Response:
 @local_runtime_router.get("/api/runtime/client-config", response_model=LocalClientConfiguration)
 def local_client_configuration() -> LocalClientConfiguration:
     """Expose only the environment and default report contract version."""
-    package = knowledge_package_for_profile(default_report_profile_id(DEFAULT_CUSTOMER_REPORT_TYPE))
+    package = knowledge_package_for_profile(default_report_profile_id())
     return LocalClientConfiguration(report_contract_version=contract_version(package))
 
 

@@ -90,7 +90,7 @@ def registered_stages() -> tuple[Stage, ...]:
 _DECLARING_MODULES = (
     # 供人读投影使用的声明模块清单；运行期不依赖它——阶段随实现模块导入自动登记。
     "sustainability_desk.material.agent_pipeline",
-    "sustainability_desk.lightweight_report_generation",
+    "sustainability_desk.report_generation",
     "sustainability_desk.llm.generate_all",
     "sustainability_desk.llm.table_gen",
     "sustainability_desk.export.toc",

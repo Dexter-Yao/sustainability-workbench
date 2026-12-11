@@ -12,18 +12,19 @@ import httpx
 
 from local_e2e_fixture import DEFAULT_INPUT_FIXTURE_PATH, load_local_e2e_fixture_recipe, synthesize_stored_report_state
 from sqlite_test_support import read_row
-from sustainability_desk import lightweight_report_generation as generation
+from sustainability_desk import report_generation as generation
 from sustainability_desk.accounts.local_session import LocalSessions
 from sustainability_desk.api.app import create_local_app
 from sustainability_desk.api.local_session import LOCAL_SESSION_PATH, SESSION_PROOF_HEADER, LoopbackAddress
 from sustainability_desk.contract.contract_version import contract_version
-from sustainability_desk.contract.stored_report_state import SERVER_OWNED_STATE_FIELDS
+from sustainability_desk.contract.report_revision import build_report_revision
+from sustainability_desk.contract.stored_report_state import SERVER_OWNED_STATE_FIELDS, StoredReportStateV4
 from sustainability_desk.llm import generate_all as block_harness
 from sustainability_desk.llm.generate_module_titles import GeneratedReportModuleTitle, GeneratedReportModuleTitles
 from sustainability_desk.material.agent_worker import MaterialAgentWorker
 from sustainability_desk.material.intake.storage import MaterialStorageClient
 from sustainability_desk.observability.stage_trace import read_stage_records
-from sustainability_desk.persistence import lightweight_report_generations as runs, reports
+from sustainability_desk.persistence import report_generations as runs, reports
 from sustainability_desk.persistence.settings import persistence_settings
 from sustainability_desk.persistence.sqlite_workbench import open_sqlite_workbench
 from knowledge_package_fixtures import SSE_REPORT_PROFILE_ID
@@ -34,8 +35,8 @@ async def test_local_worker_publishes_and_downloads_verified_docx(database, work
     recipe = load_local_e2e_fixture_recipe(DEFAULT_INPUT_FIXTURE_PATH)
     state = synthesize_stored_report_state(recipe)
     report = await reports.create_report(
-        database, owner.account_id, title="晟原合成验收", report_type="lightweight",
-        report_profile_id=SSE_REPORT_PROFILE_ID, data_classification="synthetic",
+        database, owner.account_id, title="晟原合成验收",
+        report_profile_id=SSE_REPORT_PROFILE_ID,
         contract_version=contract_version(recipe.knowledge_package), initial_state=state,
     )
 
@@ -155,3 +156,36 @@ async def test_local_worker_publishes_and_downloads_verified_docx(database, work
                 artifact_id=UUID(entry["artifact_id"]),
             )
             assert sha256(docx.content).hexdigest() == target.content_fingerprint
+
+        state_url = f"/api/reports/{report.id}/state"
+        saved = (await client.get(state_url, headers=proof)).json()
+        paragraph = next(
+            block for block in saved["state"]["generatedBlocks"].values()
+            if block["state"] == "ready" and block["content"]
+        )
+        reviewed_text = "人工复核后更新本段的合成资料说明。"
+        paragraph["content"] = [{"kind": "text", "text": reviewed_text}]
+        changed = await client.put(
+            state_url, headers=proof, json={"base_seq": saved["state_seq"], "state": saved["state"]},
+        )
+        assert changed.status_code == 200, changed.text
+
+        preparation = await client.get(f"/api/reports/{report.id}/preparation", headers=proof)
+        assert preparation.status_code == 200
+        assert preparation.json()["report_update_available"]
+        earlier_word = next(item for item in delivery["artifacts"] if item["kind"] == "word")
+        earlier_download = await client.get(earlier_word["download_href"], headers=proof)
+        with ZipFile(BytesIO(earlier_download.content)) as archive:
+            assert reviewed_text.encode() not in archive.read("word/document.xml")
+
+        current_state = (await client.get(state_url, headers=proof)).json()["state"]
+        report_for_export = build_report_revision(
+            StoredReportStateV4.model_validate(current_state), package=recipe.knowledge_package,
+        )
+        reexported = await client.post(
+            "/api/export", params={"report_id": str(report.id)}, headers=proof,
+            json=report_for_export.model_dump(mode="json", by_alias=True),
+        )
+        assert reexported.status_code == 200, reexported.text
+        with ZipFile(BytesIO(reexported.content)) as archive:
+            assert reviewed_text.encode() in archive.read("word/document.xml")

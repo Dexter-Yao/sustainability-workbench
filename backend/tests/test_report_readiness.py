@@ -1,5 +1,4 @@
-# ABOUTME: 轻量版报告 readiness parser 单测，确保配置、评分、定量与工作台入口共用同一后端合同。
-# ABOUTME: 测试只验证上游准备状态，不覆盖正文质量诊断。
+# ABOUTME(en): Verifies readiness rules for company information, scoring and quantitative metrics.
 
 from sustainability_desk.contract.input_obligations import missing_input_obligations
 from sustainability_desk.contract.models import (
@@ -16,7 +15,7 @@ from sustainability_desk.contract.models import (
 )
 from sustainability_desk.contract.topic_registry import all_assessment_topics, applicable_scoring_topics
 from sustainability_desk.quantitative_metrics import all_quantitative_metrics
-from sustainability_desk.lightweight_report_readiness import parse_lightweight_report_readiness
+from sustainability_desk.report_readiness import parse_report_readiness
 from knowledge_package_fixtures import SSE_PACKAGE
 from sustainability_desk.planner import load_topic_intake_from
 
@@ -97,7 +96,7 @@ def _with_complete_metrics(report: Report) -> Report:
 def test_missing_configuration_blocks_at_configuration_stage() -> None:
     report = _base_report()
     report.fields["company_registered_name"] = report.fields["company_registered_name"].model_copy(update={"value": ""})
-    readiness = parse_lightweight_report_readiness(report)
+    readiness = parse_report_readiness(report)
     assert readiness.firstIncompleteStageId == "report_configuration"
     assert any(issue.fieldKey == "company_registered_name" for issue in readiness.issues)
 
@@ -116,7 +115,7 @@ def test_future_and_optional_intake_do_not_block_workbench() -> None:
         ),
     ]
 
-    readiness = parse_lightweight_report_readiness(report)
+    readiness = parse_report_readiness(report)
 
     assert all(
         issue.path != "intakeItems.company_profile" for issue in readiness.issues
@@ -235,7 +234,7 @@ def test_online_publication_website_field_is_optional_and_never_blocks() -> None
         value=None,
     )
 
-    readiness = parse_lightweight_report_readiness(report)
+    readiness = parse_report_readiness(report)
 
     assert all(
         issue.path != "fields.report_publication_website_url.value"
@@ -247,20 +246,20 @@ def test_complete_coverage_skips_only_assessment_not_required_configuration() ->
     complete = _base_report().model_copy(
         update={"meta": ReportMeta(materialityStrategy="complete_coverage")}
     )
-    assert parse_lightweight_report_readiness(complete).readyForWorkbench
+    assert parse_report_readiness(complete).readyForWorkbench
 
     # 用仍属「用户须填」的配置字段验证：审批类字段已改为纯可选，不再进引导清单。
     complete.fields["company_short_name"] = complete.fields[
         "company_short_name"
     ].model_copy(update={"value": None})
-    readiness = parse_lightweight_report_readiness(complete)
+    readiness = parse_report_readiness(complete)
 
     assert not readiness.readyForWorkbench
     assert any(issue.fieldKey == "company_short_name" for issue in readiness.issues)
 
 
 def test_missing_assessment_blocks_after_configuration() -> None:
-    readiness = parse_lightweight_report_readiness(_base_report())
+    readiness = parse_report_readiness(_base_report())
     assert readiness.firstIncompleteStageId == "assessment_scoring"
     assert any(issue.code == "required_assessment_scoring" for issue in readiness.issues)
 
@@ -277,7 +276,7 @@ def test_partial_assessment_reports_missing_topic() -> None:
             impactScore=4.0,
         )],
     )})
-    readiness = parse_lightweight_report_readiness(report)
+    readiness = parse_report_readiness(report)
     assert any(issue.code == "assessment_topic_missing" for issue in readiness.issues)
 
 
@@ -295,7 +294,7 @@ def test_not_applicable_assessment_topic_message_uses_registry_name() -> None:
             impactScore=4.0,
         )],
     })})
-    readiness = parse_lightweight_report_readiness(report)
+    readiness = parse_report_readiness(report)
     issue = next(
         issue for issue in readiness.issues if issue.code == "assessment_topic_not_applicable"
     )
@@ -305,7 +304,7 @@ def test_not_applicable_assessment_topic_message_uses_registry_name() -> None:
 
 def test_zero_quantitative_metrics_allows_workbench() -> None:
     report = _with_complete_assessment(_base_report())
-    readiness = parse_lightweight_report_readiness(report)
+    readiness = parse_report_readiness(report)
     assert readiness.readyForWorkbench
     assert readiness.issues == []
 
@@ -319,7 +318,7 @@ def test_filled_ghg_metric_requires_accounting_standard_and_zero_is_valid() -> N
     report = report.model_copy(
         update={"meta": {"quantitativeMetrics": {"metrics": {ghg_metric.key: {"value": 0}}}}}
     )
-    readiness = parse_lightweight_report_readiness(report)
+    readiness = parse_report_readiness(report)
     assert not readiness.readyForWorkbench
     assert [issue.code for issue in readiness.issues] == [
         "required_greenhouse_gas_accounting_standard"
@@ -328,7 +327,7 @@ def test_filled_ghg_metric_requires_accounting_standard_and_zero_is_valid() -> N
 
 def test_complete_lightweight_readiness_allows_workbench() -> None:
     report = _with_complete_metrics(_with_complete_assessment(_base_report()))
-    readiness = parse_lightweight_report_readiness(report)
+    readiness = parse_report_readiness(report)
     assert readiness.readyForWorkbench
     assert readiness.issues == []
     assert all(stage.complete for stage in readiness.stages)

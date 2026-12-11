@@ -29,6 +29,7 @@ export const REPORT_BODY_TYPOGRAPHY: CSSProperties = {
   fontSize: 15,
   lineHeight: 1.95,
   textAlign: "justify",
+  overflowWrap: "anywhere",
 };
 
 const HEADING_SIZE: Record<HeadingNode["level"], { size: number; margin: string }> = {
@@ -125,8 +126,9 @@ export function RefInline({ refKey }: { refKey: string }) {
         color: "var(--field-foreground)",
         background: "var(--field-background)",
         borderRadius: 3,
-        padding: "0 4px",
-        whiteSpace: "nowrap",
+        padding: "0 2px",
+        boxDecorationBreak: "clone",
+        WebkitBoxDecorationBreak: "clone",
         ...(filled ? {} : { fontSize: "var(--text-label-size)" }),
       }}
     >
@@ -152,20 +154,28 @@ function BlockShell({
   style,
   children,
   onDoubleClick,
+  editing = false,
 }: {
   blockId: string;
   className?: string;
   style?: CSSProperties;
   children: ReactNode;
   onDoubleClick?: (event: MouseEvent<HTMLDivElement>) => void;
+  editing?: boolean;
 }) {
   const { selectBlock, selectedBlockId } = useReport();
+  const selected = selectedBlockId === blockId;
   return (
     <div
       data-block-id={blockId}
-      data-selected={selectedBlockId === blockId || undefined}
+      data-selected={selected || undefined}
       className={className}
-      style={style}
+      style={selected && !editing ? {
+        ...style,
+        background: "var(--accent-subtle)",
+        borderRadius: "var(--radius-control)",
+        boxShadow: "0 0 0 4px var(--accent-subtle)",
+      } : style}
       onClick={() => selectBlock(blockId)}
       onDoubleClick={onDoubleClick}
     >
@@ -176,9 +186,8 @@ function BlockShell({
 
 export function ParagraphBlock({ node }: { node: ParagraphNode }) {
   const t = useT();
-  const { selectedBlockId, editingBlockId, editedBlockIds, beginEdit, commitEdit } = useReport();
+  const { editingBlockId, editedBlockIds, beginEdit, commitEdit } = useReport();
   const marker = node.list === "ordered" ? `${node.index}.` : node.list === "unordered" ? "•" : null;
-  const isSelected = selectedBlockId === node.blockId;
   const isEditing = node.editable && editingBlockId === node.blockId;
   const isEdited = node.editable && editedBlockIds.has(node.blockId);
   const plainText = node.inlines.map((inline) => (inline.kind === "text" ? inline.text : "")).join("");
@@ -189,36 +198,30 @@ export function ParagraphBlock({ node }: { node: ParagraphNode }) {
     margin: "0 0 10px",
     // Colour is permission: editable prose is ink, locked prose is grey (design.md §5.1).
     color: node.editable ? "var(--foreground)" : "var(--muted-foreground)",
-    ...(node.list ? { paddingLeft: 8 } : { textIndent: "2em" }),
     cursor: "default",
   };
-  // Selected: light ground only (design.md §5.5); no bars or borders on prose.
-  if (isSelected && !isEditing) {
-    style.background = "var(--accent-subtle)";
-    style.borderRadius = 6;
-    style.padding = "6px 10px";
-  }
 
   return (
     <BlockShell
       blockId={node.blockId}
       className={node.editable ? "gs-editable" : undefined}
       style={style}
+      editing={isEditing}
       onDoubleClick={node.editable ? () => beginEdit(node.blockId) : undefined}
     >
-      {isEditing ? (
-        <BlockTextEditor
-          initialText={plainText}
-          ariaLabel={t.documentNodes.editParagraph}
-          typography={REPORT_BODY_TYPOGRAPHY}
-          onCommit={(text) => commitEdit(node.blockId, text)}
-        />
-      ) : (
-        <>
-          {marker ? <span style={{ userSelect: "none", color: "var(--muted-foreground)", marginRight: 6 }}>{marker}</span> : null}
-          <InlineRun inlines={node.inlines} />
-        </>
-      )}
+      <div className={marker ? "gs-document-list-item" : undefined}>
+        {marker ? <span className="gs-document-list-marker">{marker}</span> : null}
+        <div className="gs-document-paragraph-text" style={{ textIndent: marker ? 0 : "2em" }}>
+          {isEditing ? (
+            <BlockTextEditor
+              initialText={plainText}
+              ariaLabel={t.documentNodes.editParagraph}
+              typography={REPORT_BODY_TYPOGRAPHY}
+              onCommit={(text) => commitEdit(node.blockId, text)}
+            />
+          ) : <InlineRun inlines={node.inlines} />}
+        </div>
+      </div>
       {isEdited ? (
         <span
           title={t.documentNodes.edited}
@@ -227,7 +230,7 @@ export function ParagraphBlock({ node }: { node: ParagraphNode }) {
         />
       ) : null}
       {node.editable && !isEditing ? (
-        <span className="gs-controls" style={{ position: "absolute", right: -44, top: 4 }}>
+        <span className="gs-controls">
           <button
             type="button"
             onClick={(event) => {
@@ -254,15 +257,11 @@ export function ParagraphBlock({ node }: { node: ParagraphNode }) {
 
 export function TableBlock({ node }: { node: TableNode }) {
   const t = useT();
-  const { blockById, selectedBlockId } = useReport();
+  const { blockById } = useReport();
   const block = blockById(node.blockId);
   const table = block?.table;
-  const selected = selectedBlockId === node.blockId;
   return (
-    <BlockShell
-      blockId={node.blockId}
-      style={{ margin: "12px 0", ...(selected ? { background: "var(--accent-subtle)", borderRadius: 6, padding: "6px 10px" } : {}) }}
-    >
+    <BlockShell blockId={node.blockId} style={{ margin: "12px 0" }}>
       {table?.caption ? (
         <div style={{ fontSize: "var(--text-label-size)", color: "var(--foreground-secondary)", marginBottom: 4 }}>{t.documentNodes.tableCaptionPrefix}{table.caption}</div>
       ) : null}
@@ -276,7 +275,7 @@ export function TableBlock({ node }: { node: TableNode }) {
 
 export function ImageBlock({ node }: { node: ImageNode }) {
   const t = useT();
-  const { blockById, report, selectedBlockId } = useReport();
+  const { blockById, report } = useReport();
   const { activeReportId, activeReportProfileId } = useApp();
   const assetMetadata = useLayoutAssetMetadata();
   const block = blockById(node.blockId);
@@ -287,12 +286,8 @@ export function ImageBlock({ node }: { node: ImageNode }) {
   useEffect(() => {
     if (hasLayoutAssets) assetMetadata?.ensureLoaded();
   }, [hasLayoutAssets, assetMetadata]);
-  const selected = selectedBlockId === node.blockId;
   return (
-    <BlockShell
-      blockId={node.blockId}
-      style={{ margin: "12px 0", ...(selected ? { background: "var(--accent-subtle)", borderRadius: 6, padding: "6px 10px" } : {}) }}
-    >
+    <BlockShell blockId={node.blockId} style={{ margin: "12px 0" }}>
       {node.blockId === MATRIX_IMAGE_BLOCK_ID ? (
         activeReportProfileId ? (
           <MatrixImage

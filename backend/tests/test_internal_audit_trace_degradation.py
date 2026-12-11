@@ -10,7 +10,7 @@ import zipfile
 import pytest
 
 from sustainability_desk.report_review_packages import InternalTraceReference
-from sustainability_desk.lightweight_report_generation import (
+from sustainability_desk.report_generation import (
     ReportGenerationServiceError,
     _write_internal_audit_zip,
 )

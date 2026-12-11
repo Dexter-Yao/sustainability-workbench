@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   createReportGeneration,
-  customerVisibleArtifacts,
+  downloadableGenerationArtifacts,
   fetchLatestReportGeneration,
   fetchReportGeneration,
   isReportGenerationActive,
@@ -181,7 +181,7 @@ describe("report generation browser API", () => {
       ],
     });
 
-    expect(customerVisibleArtifacts(generation).map((item) => item.kind)).toEqual([
+    expect(downloadableGenerationArtifacts(generation).map((item) => item.kind)).toEqual([
       "word",
       "review",
     ]);

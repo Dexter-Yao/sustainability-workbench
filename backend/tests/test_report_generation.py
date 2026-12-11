@@ -27,11 +27,11 @@ from sustainability_desk.contract.report_generation import delivery_docx_filenam
 from sustainability_desk.accounts.report_execution_scope import execution_scope_for_package
 from sustainability_desk.persistence import material_intake as material_dal
 import sustainability_desk.material.agent_pipeline as material_agent_pipeline_service
-import sustainability_desk.lightweight_report_generation as generation_service
+import sustainability_desk.report_generation as generation_service
 from sustainability_desk.contract.report_generation import CreateReportGenerationRequest
 from sustainability_desk.persistence import material_agent_pipeline as pipeline_dal
 from sustainability_desk.persistence import reports as reports_dal
-from sustainability_desk.lightweight_report_generation import (
+from sustainability_desk.report_generation import (
     ReportGenerationInputNotReadyError,
     ReportGenerationMappingError,
     _ensure_generation_workspace,
@@ -376,7 +376,7 @@ def _enqueue_generation_harness(
         raise _PassedPreparationGate()
 
     monkeypatch.setattr(generation_service, "_current_generation_scope", current_scope)
-    monkeypatch.setattr(reports_dal, "get_lightweight_v4_snapshot", snapshot)
+    monkeypatch.setattr(reports_dal, "get_report_snapshot", snapshot)
     monkeypatch.setattr(material_dal, "get_workspace_by_report", no_workspace)
     monkeypatch.setattr(generation_service, "_ensure_generation_workspace", passed_gate)
     return CreateReportGenerationRequest(idempotency_key=uuid4(), base_report_state_seq=1)

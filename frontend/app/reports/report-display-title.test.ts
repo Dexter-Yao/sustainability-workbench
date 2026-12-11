@@ -12,9 +12,7 @@ function summary(overrides: Partial<ReportSummary>): ReportSummary {
   return {
     id: "00000000-0000-4000-8000-000000000001",
     title: "未命名报告",
-    report_type: "lightweight",
-    report_profile_id: "lightweight@1",
-    data_classification: "customer",
+    report_profile_id: "hkex_en@1",
     contract_version: "contract-test@1",
     status: "active",
     created_at: "2026-08-04T02:00:00+08:00",

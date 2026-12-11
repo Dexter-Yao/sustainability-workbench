@@ -8,7 +8,7 @@ import pytest
 
 from sustainability_desk.observability.stage_trace import read_stage_records, stage_trace_path
 from sustainability_desk.observability.stages import open_stage
-from sustainability_desk.lightweight_report_generation import (
+from sustainability_desk.report_generation import (
     DELIVERY_RENDER_STAGE,
     EXPORT_GATE_STAGE,
     MODULE_TITLES_STAGE,

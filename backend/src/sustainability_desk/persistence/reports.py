@@ -12,10 +12,7 @@ from typing import Any, Literal
 from uuid import UUID, uuid4
 
 from sustainability_desk.accounts.service import CapabilityDeniedError
-from sustainability_desk.contract.report_profiles import (
-    ReportType,
-    require_report_profile,
-)
+from sustainability_desk.contract.report_profiles import require_report_profile
 from sustainability_desk.contract.stored_report_state import (
     SERVER_OWNED_STATE_FIELDS,
     StoredReportMetaV4,
@@ -32,9 +29,7 @@ from sustainability_desk.persistence.sqlite_worker_queue import supersede_worker
 class ReportSummary:
     id: UUID
     title: str
-    report_type: str
     report_profile_id: str
-    data_classification: Literal["synthetic", "customer"]
     contract_version: str
     status: str
     created_at: str
@@ -52,8 +47,8 @@ class ReportState:
 
 
 @dataclass(frozen=True)
-class LockedLightweightReportState:
-    """结构化输入事务内锁定的轻量版 V4 状态与最小 Report 元数据。"""
+class StoredReportSnapshot:
+    """The persisted report inputs and version read from the same SQLite snapshot."""
 
     report_id: UUID
     title: str
@@ -70,7 +65,7 @@ class StateConflictError(Exception):
         self,
         report_id: str,
         *,
-        current: LockedLightweightReportState | None = None,
+        current: StoredReportSnapshot | None = None,
     ) -> None:
         self.current = current
         super().__init__(report_id)
@@ -80,8 +75,8 @@ class ReportNotFoundError(Exception):
     """报告不存在或不属于当前 Account。"""
 
 
-class ReportProfileMismatchError(Exception):
-    """结构化输入端点只接受轻量版 V4 Report。"""
+class InvalidStoredReportStateError(Exception):
+    """The saved report inputs do not conform to the stored-state contract."""
 
 
 def _preserve_server_owned(
@@ -143,9 +138,7 @@ def initialize_reports(connection: sqlite3.Connection) -> None:
             id TEXT PRIMARY KEY,
             account_id TEXT NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
             title TEXT NOT NULL,
-            report_type TEXT NOT NULL CHECK (report_type = 'lightweight'),
             report_profile_id TEXT NOT NULL,
-            data_classification TEXT NOT NULL CHECK (data_classification IN ('customer', 'synthetic')),
             contract_version TEXT NOT NULL,
             status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'archived')),
             created_at TEXT NOT NULL,
@@ -207,9 +200,7 @@ def _summary(row: sqlite3.Row) -> ReportSummary:
     return ReportSummary(
         id=UUID(row["id"]),
         title=row["title"],
-        report_type=row["report_type"],
         report_profile_id=row["report_profile_id"],
-        data_classification=row["data_classification"],
         contract_version=row["contract_version"],
         status=row["status"],
         created_at=row["created_at"],
@@ -248,38 +239,33 @@ async def create_report(
     account_id: UUID,
     *,
     title: str,
-    report_type: ReportType,
     report_profile_id: str,
-    data_classification: Literal["synthetic", "customer"],
     contract_version: str,
     initial_state: StoredReportStateV4,
 ) -> ReportSummary:
     """Create an authorized report, its initial V4 state and its audit event atomically."""
-    if require_report_profile(report_profile_id).report_type != report_type:
-        raise ReportProfileMismatchError(report_profile_id)
+    require_report_profile(report_profile_id)
     serialized = _state_json(initial_state)
     report_id = uuid4()
 
     def write(connection: sqlite3.Connection) -> ReportSummary:
         context = get_account_context_for_account(connection, account_id)
         if not context.active:
-            raise CapabilityDeniedError("当前账户不能创建该类型报告")
+            raise CapabilityDeniedError("当前账户不能创建报告")
         now = _timestamp()
         row = connection.execute(
             """
             INSERT INTO reports (
-                id, account_id, title, report_type, report_profile_id, data_classification,
+                id, account_id, title, report_profile_id,
                 contract_version, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
             RETURNING *
             """,
             (
                 str(report_id),
                 str(account_id),
                 title,
-                report_type,
                 report_profile_id,
-                data_classification,
                 contract_version,
                 now,
                 now,
@@ -289,10 +275,6 @@ async def create_report(
             "INSERT INTO report_states (report_id, state, updated_at) VALUES (?, ?, ?)",
             (str(report_id), serialized, now),
         )
-        connection.execute(
-            "UPDATE accounts SET last_active_at = ? WHERE id = ?",
-            (now, str(account_id)),
-        )
         append_report_event(
             connection,
             report_id,
@@ -300,9 +282,7 @@ async def create_report(
             event_type="report_created",
             payload={
                 "contractVersion": contract_version,
-                "reportType": report_type,
                 "reportProfileId": report_profile_id,
-                "dataClassification": data_classification,
             },
         )
         return _summary(row)
@@ -347,14 +327,14 @@ def read_report_summary(
     return _summary(row)
 
 
-def read_lightweight_v4_state(
+def read_report_snapshot(
     connection: sqlite3.Connection, account_id: UUID, report_id: UUID
-) -> LockedLightweightReportState:
+) -> StoredReportSnapshot:
     """Read the authorized V4 snapshot, which stays current within a reserved writer transaction."""
     get_account_context_for_account(connection, account_id)
     row = connection.execute(
         """
-        SELECT s.state, s.state_seq, r.title, r.report_type, r.report_profile_id, r.contract_version
+        SELECT s.state, s.state_seq, r.title, r.report_profile_id, r.contract_version
         FROM report_states s JOIN reports r ON r.id = s.report_id
         WHERE s.report_id = ? AND r.account_id = ? AND r.status = 'active'
         """,
@@ -362,13 +342,11 @@ def read_lightweight_v4_state(
     ).fetchone()
     if row is None:
         raise ReportNotFoundError(str(report_id))
-    if row["report_type"] != "lightweight":
-        raise ReportProfileMismatchError(str(report_id))
     try:
         state = StoredReportStateV4.model_validate_json(row["state"])
     except ValueError as error:
-        raise ReportProfileMismatchError(str(report_id)) from error
-    return LockedLightweightReportState(
+        raise InvalidStoredReportStateError(str(report_id)) from error
+    return StoredReportSnapshot(
         report_id=report_id,
         title=row["title"],
         report_profile_id=row["report_profile_id"],
@@ -383,7 +361,7 @@ async def get_state(
 ) -> ReportState:
     """Project the authorized stored state in the existing report response shape."""
     current = await database.read(
-        partial(read_lightweight_v4_state, account_id=account_id, report_id=report_id)
+        partial(read_report_snapshot, account_id=account_id, report_id=report_id)
     )
     return ReportState(
         report_id=current.report_id,
@@ -441,7 +419,7 @@ async def put_state(
 
     def write(connection: sqlite3.Connection) -> int:
         _require_report_edit(connection, account_id)
-        current = read_lightweight_v4_state(connection, account_id, report_id)
+        current = read_report_snapshot(connection, account_id, report_id)
         if current.state_seq != base_seq:
             raise StateConflictError(str(report_id), current=current)
         next_state = prepare_state_write(
@@ -498,28 +476,28 @@ async def assert_report_owner(database: SQLiteDatabase, account_id: UUID, report
     await get_report_summary(database, account_id, report_id)
 
 
-async def get_lightweight_v4_snapshot(
+async def get_report_snapshot(
     database: SQLiteDatabase, account_id: UUID, report_id: UUID
-) -> LockedLightweightReportState:
+) -> StoredReportSnapshot:
     """Read the current authorized V4 state in one SQLite snapshot."""
-    return await database.read(partial(read_lightweight_v4_state, account_id=account_id, report_id=report_id))
+    return await database.read(partial(read_report_snapshot, account_id=account_id, report_id=report_id))
 
 
-def lock_lightweight_v4_state(
+def lock_report_snapshot(
     connection: sqlite3.Connection, account_id: UUID, report_id: UUID, expected_state_seq: int
-) -> LockedLightweightReportState:
+) -> StoredReportSnapshot:
     """Read and compare the state sequence after the caller has reserved the writer."""
     _require_report_edit(connection, account_id)
-    current = read_lightweight_v4_state(connection, account_id, report_id)
+    current = read_report_snapshot(connection, account_id, report_id)
     if current.state_seq != expected_state_seq:
         raise StateConflictError(str(report_id), current=current)
     return current
 
 
-def save_locked_lightweight_v4_state(
+def save_locked_report_snapshot(
     connection: sqlite3.Connection,
     *,
-    locked: LockedLightweightReportState,
+    locked: StoredReportSnapshot,
     state: StoredReportStateV4,
     event_type: str,
     event_payload: dict[str, Any],

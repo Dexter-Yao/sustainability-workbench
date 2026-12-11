@@ -1,12 +1,12 @@
-# ABOUTME: 报告创建与轻量版状态快照端点——JWT 保护的创建、列表、归档与乐观锁编辑。
+# ABOUTME: 本机会话保护报告创建、列表、归档与乐观锁编辑。
 # ABOUTME: 报告准备状态按 Profile 解析；写入经乐观锁 base_seq 校验。
-# ABOUTME(en): Report creation and lightweight state snapshot endpoints — JWT-protected create, list, archive, edit.
+# ABOUTME(en): The local session guards report creation, listing, archiving and snapshot writes.
 # ABOUTME(en): Report preparation state resolves per Profile; writes are checked against the optimistic base_seq.
 from __future__ import annotations
 
 import logging
 from functools import partial
-from typing import Annotated, Any, Literal
+from typing import Annotated
 from uuid import UUID
 
 from sustainability_desk.persistence.sqlite_db import SQLiteDatabase
@@ -39,13 +39,10 @@ from sustainability_desk.llm.model_registry import (
     selectable_generation_model_ids,
 )
 from sustainability_desk.contract.report_profiles import (
-    DEFAULT_CUSTOMER_REPORT_TYPE,
-    ReportType,
     assert_report_profile_operation,
     default_report_profile_id,
     knowledge_package_for_profile,
     load_report_profile_registry,
-    require_report_profile,
 )
 from sustainability_desk.contract.new_report_state import new_report_state
 from sustainability_desk.contract.stored_report_state import StoredReportStateV4
@@ -66,14 +63,9 @@ Database = Annotated[SQLiteDatabase, Depends(get_database)]
 class CreateReportRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    report_type: ReportType = DEFAULT_CUSTOMER_REPORT_TYPE
-    # Registered report Profile (knowledge package × product semantics). Omitted → the server
-    # default for the report type; a Profile of another report type is rejected.
+    # An omitted profile selects the registered server default.
     report_profile_id: str | None = Field(default=None, pattern=r"^[a-z_]+@[1-9][0-9]*$")
     title: str = Field(default="未命名报告", min_length=1, max_length=200)
-    # 本报告承载的是真实企业数据还是合成测试数据。默认 customer：漏声明时按真实客户
-    # 处理是安全的一侧，反之会让客户数据落到宽松治理口径。
-    data_classification: Literal["synthetic", "customer"] = "customer"
 
 
 class PutStateRequest(BaseModel):
@@ -81,20 +73,6 @@ class PutStateRequest(BaseModel):
 
     state: StoredReportStateV4
     base_seq: int = Field(ge=1)
-
-
-def _initial_state(report_type: ReportType, package: KnowledgePackage) -> dict[str, Any]:
-    """新报告的首个状态：字段集与默认值都取自该报告的知识包。
-
-    由服务端产出而非客户端送入：客户端只有一份静态合同投影
-    （`frontend/public/contract.json`，上交所简体），拿它初始化会把内地包独有字段
-    （科技伦理适用范围、董事会出席率等）写进港交所报告，而 `plan_report` 会把
-    客户端字段合并到包字段之上，这些多余字段此后每次加载都会保留下来。
-    """
-
-    if report_type != DEFAULT_CUSTOMER_REPORT_TYPE:
-        raise ValueError("当前仅开放轻量版报告")
-    return new_report_state(package).model_dump(by_alias=True, mode="json")
 
 
 @router.get("/profiles", response_model=ReportProfileOptionsResponse)
@@ -112,11 +90,10 @@ def report_profile_options() -> ReportProfileOptionsResponse:
             language=knowledge_package_for_profile(profile_id).language,
         )
         for profile_id, profile in registry.profiles.items()
-        if profile.report_type == DEFAULT_CUSTOMER_REPORT_TYPE
     )
     return ReportProfileOptionsResponse(
         profiles=options,
-        default_report_profile_id=default_report_profile_id(DEFAULT_CUSTOMER_REPORT_TYPE),
+        default_report_profile_id=registry.default_profile_id,
     )
 
 
@@ -153,22 +130,15 @@ async def create_report(
 ) -> ReportSummaryResponse:
     try:
         context = await read_account_context(database, user.account_id)
-        if req.report_type != DEFAULT_CUSTOMER_REPORT_TYPE:
-            raise CapabilityDeniedError("当前仅开放轻量版报告")
-        report_profile_id = req.report_profile_id or default_report_profile_id(req.report_type)
-        if require_report_profile(report_profile_id).report_type != req.report_type:
-            raise ValueError("报告配置与报告类型不匹配")
+        report_profile_id = req.report_profile_id or default_report_profile_id()
         knowledge_package = knowledge_package_for_profile(report_profile_id)
         summary = await reports_dal.create_report(
             database,
             account_id=context.account_id,
             title=req.title,
-            report_type=req.report_type,
             report_profile_id=report_profile_id,
-            # 默认 customer：漏声明时按真实客户处理是安全的一侧。
-            data_classification=req.data_classification,
             contract_version=contract_version(knowledge_package),
-            initial_state=StoredReportStateV4.model_validate(_initial_state(req.report_type, knowledge_package)),
+            initial_state=new_report_state(knowledge_package),
         )
     except CapabilityDeniedError as exc:
         raise api_error(
@@ -351,7 +321,7 @@ def _require_valid_reader_feedback_email(state: StoredReportStateV4) -> None:
 
 
 def _require_report_flow(summary: reports_dal.ReportSummary) -> None:
-    """仅允许仍由轻量版 Report state 流程拥有的操作进入该 HTTP 边界。"""
+    """Require a registered profile before using the report's state."""
 
     try:
         assert_report_profile_operation(summary.report_profile_id, "report_flow")

@@ -14,12 +14,7 @@ import { IntakeStepRail } from "./IntakeStepRail";
 import { saveStateLabel } from "./save-state-label";
 import { ReportDirectory } from "./ReportDirectory";
 import { initialReportDirectoryCollapsed } from "./report-directory-state";
-import {
-  classifyError,
-  reportPageError,
-  reportPageReached,
-  type TelemetryScreenId,
-} from "@/lib/product-telemetry";
+import { classifyError, reportPageError } from "@/lib/report-page-errors";
 import type { Issue } from "@/lib/api";
 
 const NAV_COLLAPSED_KEY = "sustainability-desk:nav-collapsed";
@@ -78,30 +73,14 @@ export function AppShell({
   const directoryNavigation = directory || null;
   const stepRail = reportContext && !directoryNavigation && Boolean(app?.activeReportId);
 
-  // 页面到达与前端错误的唯一上报点：AppShell 覆盖全部报告上下文页面，
-  // 各页无需自行埋点；没有它，"打开了但没填"与白屏都不可见。
-  const telemetryReportId = app?.activeReportId ?? null;
+  const activeReportId = app?.activeReportId;
   useEffect(() => {
-    if (!telemetryReportId) return;
-    reportPageReached(telemetryReportId, screenId as TelemetryScreenId);
-  }, [telemetryReportId, screenId]);
-
-  useEffect(() => {
-    if (!telemetryReportId) return;
+    if (!activeReportId) return;
     const onError = (event: ErrorEvent) => {
-      reportPageError(
-        telemetryReportId,
-        screenId as TelemetryScreenId,
-        classifyError(event.error ?? event.message),
-      );
+      void reportPageError(activeReportId, screenId, classifyError(event.error ?? event.message));
     };
-    const onRejection = (event: PromiseRejectionEvent) => {
-      reportPageError(
-        telemetryReportId,
-        screenId as TelemetryScreenId,
-        "unhandled_rejection",
-      );
-      void event;
+    const onRejection = () => {
+      void reportPageError(activeReportId, screenId, "unhandled_rejection");
     };
     window.addEventListener("error", onError);
     window.addEventListener("unhandledrejection", onRejection);
@@ -109,7 +88,7 @@ export function AppShell({
       window.removeEventListener("error", onError);
       window.removeEventListener("unhandledrejection", onRejection);
     };
-  }, [telemetryReportId, screenId]);
+  }, [activeReportId, screenId]);
   const saving = app?.saving ?? false;
   const savedAt = app?.savedAt ?? null;
   // 折叠态：初值展开保证 SSR 与首屏一致，挂载后从 localStorage 解析（parse-first：只认 "1" 为折叠），避免 hydration 不匹配。

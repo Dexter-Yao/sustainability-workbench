@@ -1,7 +1,7 @@
 # ABOUTME: 版本化 ReportProfile 的严格加载与服务端选择。
-# ABOUTME: Profile 不拥有正文或客户事实；客户端只能按 id 请求已注册的 Profile。
+# ABOUTME: 客户端按版本化 id 选择已注册的报告配置。
 # ABOUTME(en): Strict loading and server-side selection of versioned report profiles.
-# ABOUTME(en): A Profile binds one knowledge package to product semantics and owns no prose or customer facts.
+# ABOUTME(en): Each profile binds a knowledge package and settings for report operations.
 from __future__ import annotations
 
 from functools import lru_cache
@@ -19,11 +19,6 @@ from sustainability_desk.contract.knowledge_packages import (
 BACKEND = Path(__file__).resolve().parents[3]
 PROFILE_REGISTRY = BACKEND / "data" / "report_profiles.yaml"
 
-# 报告类型 = 生产管线身份，不是商业档位名；当前只有轻量版一条管线。
-ReportType = Literal["lightweight"]
-# 创建端点接受的报告类型；验收工具与前端不各写一份字面值。
-DEFAULT_CUSTOMER_REPORT_TYPE: ReportType = "lightweight"
-# Profile 边界上可被裁决的操作；除工作台外其余对轻量版恒开放，仍显式声明以便服务端统一断言。
 ReportProfileOperation = Literal["report_flow", "report_state", "export", "workbench"]
 
 
@@ -32,11 +27,9 @@ class ReportProfile(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    report_type: ReportType
     display_name: str = Field(min_length=1, max_length=200)
     # The knowledge package (standards framework × language) every report on this Profile is built from.
     knowledge_package: str
-    requires_synthetic_data: bool = False
     generation_required_field_ids: tuple[str, ...] = ()
     workbench_enabled: bool = True
 
@@ -46,9 +39,9 @@ class ReportProfileRegistry(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    schema_version: Literal[1]
+    schema_version: Literal[2]
     profiles: dict[str, ReportProfile]
-    defaults: dict[ReportType, str]
+    default_profile_id: str
 
     @model_validator(mode="after")
     def validate_profiles(self) -> "ReportProfileRegistry":
@@ -57,17 +50,12 @@ class ReportProfileRegistry(BaseModel):
         invalid = [profile_id for profile_id in self.profiles if "@" not in profile_id]
         if invalid:
             raise ValueError(f"ReportProfile ID 必须包含版本: {invalid}")
-        for profile_id, profile in self.profiles.items():
+        for profile in self.profiles.values():
             # Fail at registry load, not at first report: a Profile naming a missing package is a
             # configuration defect, not a per-request condition.
             load_knowledge_package(profile.knowledge_package)
-        profile_types = {profile.report_type for profile in self.profiles.values()}
-        if set(self.defaults) != profile_types:
-            raise ValueError("每个已注册报告类型必须恰有一个服务端默认 Profile")
-        for report_type, profile_id in self.defaults.items():
-            profile = self.profiles.get(profile_id)
-            if profile is None or profile.report_type != report_type:
-                raise ValueError(f"报告类型 {report_type} 的默认 Profile 无效: {profile_id}")
+        if self.default_profile_id not in self.profiles:
+            raise ValueError("默认报告配置必须是已注册的配置")
         return self
 
 
@@ -106,7 +94,7 @@ def require_report_profile(profile_id: str) -> ReportProfile:
     except KeyError as exc:
         raise ReportProfileOperationError(
             "report_profile_unknown",
-            "报告配置不可识别，请联系支持人员",
+            "报告配置无法识别，请在报告列表重新选择可用的准则与语言。",
             profile_id=profile_id,
         ) from exc
 
@@ -117,17 +105,10 @@ def knowledge_package_for_profile(profile_id: str) -> KnowledgePackage:
     return load_knowledge_package(require_report_profile(profile_id).knowledge_package)
 
 
-def default_report_profile_id(report_type: ReportType) -> str:
-    """由服务端为请求的报告类型选择唯一已审核 Profile。"""
+def default_report_profile_id() -> str:
+    """Return the registered default for a new report."""
 
-    try:
-        return load_report_profile_registry().defaults[report_type]
-    except KeyError as exc:
-        raise ReportProfileOperationError(
-            "report_type_unavailable",
-            "当前报告类型不可用，请联系支持人员",
-            profile_id=report_type,
-        ) from exc
+    return load_report_profile_registry().default_profile_id
 
 
 def assert_report_profile_operation(

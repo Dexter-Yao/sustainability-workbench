@@ -263,7 +263,7 @@ def test_non_material_gated_block_is_never_pruned_by_gate() -> None:
 
 def test_report_level_completion_accepts_material_gated_paragraph_omission() -> None:
     """报告级完结校验：门控段落省略计成功、普通段落省略仍被拒（合同判定，不信任自述）。"""
-    from sustainability_desk.persistence.lightweight_report_generations import _validate_completion
+    from sustainability_desk.persistence.report_generations import _validate_completion
 
     gated = "waste_management.iro_hazardous_disposal_evidence"
     plain = "waste_management.iro_classification_and_disposal"

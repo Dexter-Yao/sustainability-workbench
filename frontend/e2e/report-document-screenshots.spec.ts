@@ -13,7 +13,7 @@ import { isAuthenticationRequest, isReadOnlyRequest } from "./request-safety";
 
 const OUT = `test-results/report-document-screenshots${process.env.SCREENSHOT_LABEL ? "-" + process.env.SCREENSHOT_LABEL : ""}`;
 const ALLOW_STATE_PUT = /^\/api\/reports\/[^/]+\/state$/;
-const ALLOW_TELEMETRY = /^\/api\/reports\/[^/]+\/telemetry\//;
+const ALLOW_TELEMETRY = /^\/api\/reports\/[^/]+\/telemetry\/page-error$/;
 // Derived chart previews are rendered server-side from the posted report; they write nothing.
 const ALLOW_VISUALIZATION = /^\/api\/visualizations\//;
 
@@ -21,11 +21,10 @@ const ALLOW_VISUALIZATION = /^\/api\/visualizations\//;
 //
 // - **报告正文页**跟随该报告所属知识包（LocaleDerivation + lib/i18n/locale.ts）：
 //   hkex_en 的报告渲染英文界面。用 `t` 断言。
-// - **报告列表页**不由目标报告决定——它取「当前活跃报告」派生值，未选过时回落
-//   navigator.language。Playwright 的 Chromium 报 en-US，且活跃报告未必是本次目标，
-//   故列表页语言与 SCREENSHOT_LOCALE 无关。用 `tShell` 断言。
+// - **报告列表页**用 Playwright 配置的浏览器语言，默认 zh-CN。列表语言与
+//   SCREENSHOT_LOCALE 无关。用 `tShell` 断言。
 const t: Dictionary = process.env.SCREENSHOT_LOCALE === "en" ? en : (zhHans as unknown as Dictionary);
-const tShell: Dictionary = (process.env.SUSTAINABILITY_DESK_E2E_BROWSER_LOCALE ?? "en").startsWith("zh")
+const tShell: Dictionary = (process.env.SUSTAINABILITY_DESK_E2E_BROWSER_LOCALE ?? "zh-CN").startsWith("zh")
   ? (zhHans as unknown as Dictionary)
   : en;
 
@@ -120,8 +119,11 @@ test("报告正文页：阅读、溯源、编辑、撤销、窄屏抽屉与导�
   expect(blockId).toBeTruthy();
   const paragraph = page.locator(`[data-block-id="${blockId}"]`);
   await paragraph.scrollIntoViewIfNeeded();
+  const readingBounds = await paragraph.boundingBox();
+  expect(readingBounds).not.toBeNull();
   await paragraph.click({ position: { x: 40, y: 12 } });
   await expect(page.locator('[data-block-id][data-selected="true"]')).toHaveCount(1);
+  expect(await paragraph.boundingBox()).toEqual(readingBounds);
   // 限定在溯源面板内取小节标题：英文的「Basis」很短，全页匹配会命中正文里的十处普通文字
   // （strict mode violation）。桌面态面板是 aside.gs-document-aside（窄屏时改挂 SideDrawer，
   // 本用例在窄屏段只截图、不在此断言）。
@@ -159,8 +161,9 @@ test("报告正文页：阅读、溯源、编辑、撤销、窄屏抽屉与导�
   await paragraph.scrollIntoViewIfNeeded();
   await page.screenshot({ path: `${OUT}/05-undone.png` });
 
-  // Narrow viewport: the selection carries over and the docked panel becomes a drawer.
-  await page.setViewportSize({ width: 800, height: 900 });
+  // The source pane yields to the document on small laptops.
+  await page.setViewportSize({ width: 1024, height: 900 });
+  await expect(provenancePanel).toHaveCount(0);
   await expect(page.getByRole("dialog")).toBeVisible();
   await page.screenshot({ path: `${OUT}/06-narrow-drawer.png` });
   await page.getByRole("button", { name: t.provenancePanel.close }).click();

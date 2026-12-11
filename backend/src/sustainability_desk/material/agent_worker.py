@@ -18,14 +18,14 @@ from sustainability_desk.material.agent_pipeline import (
     process_one_mapping_run,
 )
 from sustainability_desk.material.intake.storage import MaterialStorageClient
-from sustainability_desk.persistence import lightweight_report_generations as generation_dal
+from sustainability_desk.persistence import report_generations as generation_dal
 from sustainability_desk.persistence.sqlite_db import SQLiteDatabase
 from sustainability_desk.persistence.sqlite_workbench import open_sqlite_workbench
 from sustainability_desk.persistence.settings import persistence_settings
 from sustainability_desk.persistence.material_agent_pipeline import (
     MaterialAgentPipelineLeaseError,
 )
-from sustainability_desk.lightweight_report_generation import (
+from sustainability_desk.report_generation import (
     process_one_report_generation,
 )
 

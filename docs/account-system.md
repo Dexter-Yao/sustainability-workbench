@@ -20,6 +20,6 @@
 
 1. 先查 [SQLite 定义](../backend/src/sustainability_desk/persistence/workbench_schema.sql)，再对[本机数据库](../SETUP.md#find-and-back-up-local-data)做只读调查。从 `worker_runs` 查报告生成的运行 ID 和状态，整节操作查 `section_regeneration_batches`。
 2. 默认在数据目录的 `observability` 下按 UTC 日期保存 JSONL。整份报告生成用同一个运行 ID 关联模型事件 `{run_id}.jsonl` 和阶段事件 `{run_id}.stages.jsonl`。如果设置过 `SUSTAINABILITY_DESK_OBSERVABILITY_ROOT`，以配置目录为准。阶段事件用于定位任务停在哪里，模型事件用于核对当次输入、输出和守卫。
-3. 排查浏览器异常或手动导出受阻时，从 `report_events` 查[诊断事件](../backend/src/sustainability_desk/persistence/product_telemetry.py)。按 `event_type` 区分页面活动、错误、导出阻断和业务操作。核对自动生成的 Word 和内部审计包时，从[运行记录与交付索引](../backend/src/sustainability_desk/persistence/lightweight_report_generations.py)按运行 ID 定位文件与内容指纹。
+3. 排查浏览器异常或手动导出受阻时，查 `report_events` 的[本机诊断事件](../backend/src/sustainability_desk/persistence/report_diagnostic_events.py)。事件记录受控的页面、错误类别或诊断代码。核对自动生成的交付和内部审计包时，从[运行记录与交付索引](../backend/src/sustainability_desk/persistence/report_generations.py)按运行 ID 定位文件与内容指纹。
 
 [观测字段合同](./context-engineering.md#7-ai-观测评估与反馈) · [Word 交付与版本](./schema-contract.md#word-交付与版本)

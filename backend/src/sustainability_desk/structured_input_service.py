@@ -99,9 +99,9 @@ from sustainability_desk.quantitative_metrics import (
     all_quantitative_metrics,
     validate_complete_quantitative_metrics,
 )
-from sustainability_desk.lightweight_report_readiness import (
+from sustainability_desk.report_readiness import (
     LightweightReportReadiness,
-    parse_lightweight_report_readiness,
+    parse_report_readiness,
 )
 
 _ONLINE_PARSER_CONTRACT = "sustainability_desk.structured_input.online.v1"
@@ -188,7 +188,7 @@ class StructuredInputService:
                 "assessment_not_available",
                 "当前报告范围不收集重要性评分。",
             )
-        snapshot = await reports_dal.get_lightweight_v4_snapshot(
+        snapshot = await reports_dal.get_report_snapshot(
             self._database,
             self._account_id,
             self._report_id,
@@ -196,7 +196,7 @@ class StructuredInputService:
         return self._assessment_response(snapshot)
 
     async def quantitative_metrics(self) -> QuantitativeMetricsResponse:
-        snapshot = await reports_dal.get_lightweight_v4_snapshot(
+        snapshot = await reports_dal.get_report_snapshot(
             self._database,
             self._account_id,
             self._report_id,
@@ -209,7 +209,7 @@ class StructuredInputService:
                 "assessment_not_available",
                 "当前报告范围不提供重要性评分模板。",
             )
-        snapshot = await reports_dal.get_lightweight_v4_snapshot(
+        snapshot = await reports_dal.get_report_snapshot(
             self._database,
             self._account_id,
             self._report_id,
@@ -218,7 +218,7 @@ class StructuredInputService:
         return create_scoring_template(report, context=context)
 
     async def quantitative_template(self) -> bytes:
-        snapshot = await reports_dal.get_lightweight_v4_snapshot(
+        snapshot = await reports_dal.get_report_snapshot(
             self._database,
             self._account_id,
             self._report_id,
@@ -239,7 +239,7 @@ class StructuredInputService:
         )
 
     async def topic_questions_template(self) -> bytes:
-        snapshot = await reports_dal.get_lightweight_v4_snapshot(
+        snapshot = await reports_dal.get_report_snapshot(
             self._database,
             self._account_id,
             self._report_id,
@@ -279,7 +279,7 @@ class StructuredInputService:
             )
         )
         def commit(conn: sqlite3.Connection) -> StructuredInputMutationResponse:
-            locked = reports_dal.lock_lightweight_v4_state(
+            locked = reports_dal.lock_report_snapshot(
                 conn,
                 self._account_id,
                 self._report_id,
@@ -299,7 +299,7 @@ class StructuredInputService:
                 answers=answers,
                 catalog_keys=catalog_keys,
             )
-            new_seq = reports_dal.save_locked_lightweight_v4_state(
+            new_seq = reports_dal.save_locked_report_snapshot(
                 conn,
                 locked=locked,
                 state=next_state,
@@ -326,7 +326,7 @@ class StructuredInputService:
         return await self._database.write(commit)
 
     async def report_basics_template(self) -> bytes:
-        snapshot = await reports_dal.get_lightweight_v4_snapshot(
+        snapshot = await reports_dal.get_report_snapshot(
             self._database,
             self._account_id,
             self._report_id,
@@ -352,7 +352,7 @@ class StructuredInputService:
             context=context,
         )
         def commit(conn: sqlite3.Connection) -> StructuredInputMutationResponse:
-            locked = reports_dal.lock_lightweight_v4_state(
+            locked = reports_dal.lock_report_snapshot(
                 conn,
                 self._account_id,
                 self._report_id,
@@ -364,7 +364,7 @@ class StructuredInputService:
                 report_basics_context_fingerprint(locked_report, locked_context),
             )
             next_state = _state_with_report_basics(locked.state, parsed=parsed)
-            new_seq = reports_dal.save_locked_lightweight_v4_state(
+            new_seq = reports_dal.save_locked_report_snapshot(
                 conn,
                 locked=locked,
                 state=next_state,
@@ -407,7 +407,7 @@ class StructuredInputService:
         return await self._database.write(commit)
 
     async def unified_workbook_template(self) -> bytes:
-        snapshot = await reports_dal.get_lightweight_v4_snapshot(
+        snapshot = await reports_dal.get_report_snapshot(
             self._database,
             self._account_id,
             self._report_id,
@@ -523,7 +523,7 @@ class StructuredInputService:
             )
 
         def commit(conn: sqlite3.Connection) -> StructuredInputMutationResponse:
-            locked = reports_dal.lock_lightweight_v4_state(
+            locked = reports_dal.lock_report_snapshot(
                 conn,
                 self._account_id,
                 self._report_id,
@@ -565,7 +565,7 @@ class StructuredInputService:
                         locked_basics, locked_context
                     ),
                 )
-            new_seq = reports_dal.save_locked_lightweight_v4_state(
+            new_seq = reports_dal.save_locked_report_snapshot(
                 conn,
                 locked=locked,
                 state=next_state,
@@ -608,7 +608,7 @@ class StructuredInputService:
     ) -> StructuredInputConflictResponse:
         snapshot = error.current
         if snapshot is None:
-            snapshot = await reports_dal.get_lightweight_v4_snapshot(
+            snapshot = await reports_dal.get_report_snapshot(
                 self._database,
                 self._account_id,
                 self._report_id,
@@ -632,7 +632,7 @@ class StructuredInputService:
                 "当前报告范围不收集重要性评分。",
             )
         def commit(conn: sqlite3.Connection) -> StructuredInputMutationResponse:
-            locked = reports_dal.lock_lightweight_v4_state(
+            locked = reports_dal.lock_report_snapshot(
                 conn,
                 self._account_id,
                 self._report_id,
@@ -652,7 +652,7 @@ class StructuredInputService:
                 assessment=assessment,
                 fingerprint=fingerprint,
             )
-            new_seq = reports_dal.save_locked_lightweight_v4_state(
+            new_seq = reports_dal.save_locked_report_snapshot(
                 conn,
                 locked=locked,
                 state=next_state,
@@ -701,7 +701,7 @@ class StructuredInputService:
             ],
         )
         def commit(conn: sqlite3.Connection) -> StructuredInputMutationResponse:
-            locked = reports_dal.lock_lightweight_v4_state(
+            locked = reports_dal.lock_report_snapshot(
                 conn,
                 self._account_id,
                 self._report_id,
@@ -720,7 +720,7 @@ class StructuredInputService:
                 assessment=assessment,
                 fingerprint=parsed.context_fingerprint,
             )
-            new_seq = reports_dal.save_locked_lightweight_v4_state(
+            new_seq = reports_dal.save_locked_report_snapshot(
                 conn,
                 locked=locked,
                 state=next_state,
@@ -748,7 +748,7 @@ class StructuredInputService:
         request: PutQuantitativeMetricsRequest,
     ) -> StructuredInputMutationResponse:
         def commit(conn: sqlite3.Connection) -> StructuredInputMutationResponse:
-            locked = reports_dal.lock_lightweight_v4_state(
+            locked = reports_dal.lock_report_snapshot(
                 conn,
                 self._account_id,
                 self._report_id,
@@ -778,7 +778,7 @@ class StructuredInputService:
                 metrics=metrics,
                 fingerprint=fingerprint,
             )
-            new_seq = reports_dal.save_locked_lightweight_v4_state(
+            new_seq = reports_dal.save_locked_report_snapshot(
                 conn,
                 locked=locked,
                 state=next_state,
@@ -822,7 +822,7 @@ class StructuredInputService:
             allowed_metric_keys=self._allowed_metric_keys,
         )
         def commit(conn: sqlite3.Connection) -> StructuredInputMutationResponse:
-            locked = reports_dal.lock_lightweight_v4_state(
+            locked = reports_dal.lock_report_snapshot(
                 conn,
                 self._account_id,
                 self._report_id,
@@ -842,7 +842,7 @@ class StructuredInputService:
                 metrics=metrics,
                 fingerprint=fingerprint,
             )
-            new_seq = reports_dal.save_locked_lightweight_v4_state(
+            new_seq = reports_dal.save_locked_report_snapshot(
                 conn,
                 locked=locked,
                 state=next_state,
@@ -868,8 +868,8 @@ class StructuredInputService:
     async def _snapshot_at(
         self,
         expected_state_seq: int,
-    ) -> reports_dal.LockedLightweightReportState:
-        snapshot = await reports_dal.get_lightweight_v4_snapshot(
+    ) -> reports_dal.StoredReportSnapshot:
+        snapshot = await reports_dal.get_report_snapshot(
             self._database,
             self._account_id,
             self._report_id,
@@ -883,7 +883,7 @@ class StructuredInputService:
 
     def _assessment_response(
         self,
-        snapshot: reports_dal.LockedLightweightReportState,
+        snapshot: reports_dal.StoredReportSnapshot,
     ) -> AssessmentInputResponse:
         report, context = _report_and_context(snapshot, package=self._package)
         fingerprint = assessment_context_fingerprint(report, context)
@@ -919,7 +919,7 @@ class StructuredInputService:
 
     def _quantitative_response(
         self,
-        snapshot: reports_dal.LockedLightweightReportState,
+        snapshot: reports_dal.StoredReportSnapshot,
     ) -> QuantitativeMetricsResponse:
         report, context = _report_and_context(snapshot, package=self._package)
         fingerprint = quantitative_metrics_context_fingerprint(report, context)
@@ -973,11 +973,11 @@ class StructuredInputService:
     def _mutation_response(
         self,
         *,
-        locked: reports_dal.LockedLightweightReportState,
+        locked: reports_dal.StoredReportSnapshot,
         state,
         state_seq: int,
     ) -> StructuredInputMutationResponse:
-        current = reports_dal.LockedLightweightReportState(
+        current = reports_dal.StoredReportSnapshot(
             report_id=locked.report_id,
             title=locked.title,
             report_profile_id=locked.report_profile_id,
@@ -1010,7 +1010,7 @@ class StructuredInputService:
 
 
 def _report_and_context(
-    snapshot: reports_dal.LockedLightweightReportState,
+    snapshot: reports_dal.StoredReportSnapshot,
     *,
     package: KnowledgePackage,
 ) -> tuple[Report, StructuredInputContext]:
@@ -1137,7 +1137,7 @@ def _validate_complete_quantitative_metrics(
 
 
 def _revision_and_context(
-    snapshot: reports_dal.LockedLightweightReportState,
+    snapshot: reports_dal.StoredReportSnapshot,
     *,
     package: KnowledgePackage,
 ) -> tuple[Report, StructuredInputContext]:
@@ -1395,7 +1395,7 @@ def _quantitative_status(
 
 def _assessment_status_for(
     report: Report,
-    snapshot: reports_dal.LockedLightweightReportState,
+    snapshot: reports_dal.StoredReportSnapshot,
     context: StructuredInputContext,
 ) -> StructuredInputStatus:
     return _assessment_status(
@@ -1409,7 +1409,7 @@ def _assessment_status_for(
 
 def _quantitative_status_for(
     report: Report,
-    snapshot: reports_dal.LockedLightweightReportState,
+    snapshot: reports_dal.StoredReportSnapshot,
     context: StructuredInputContext,
     *,
     allowed_metric_keys: frozenset[str] | None = None,
@@ -1436,7 +1436,7 @@ def _readiness(
     include_assessment: bool = True,
     allowed_metric_keys: frozenset[str] | None = None,
 ) -> LightweightReportReadiness:
-    return parse_lightweight_report_readiness(
+    return parse_report_readiness(
         report,
         assessment_input_status=assessment_status,
         quantitative_metrics_status=quantitative_status,

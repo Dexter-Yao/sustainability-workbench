@@ -2345,10 +2345,6 @@
         "title": {
           "type": "string"
         },
-        "report_type": {
-          "const": "lightweight",
-          "type": "string"
-        },
         "report_profile_id": {
           "type": "string"
         },
@@ -2357,13 +2353,6 @@
             "zh-Hans",
             "zh-Hant",
             "en"
-          ],
-          "type": "string"
-        },
-        "data_classification": {
-          "enum": [
-            "synthetic",
-            "customer"
           ],
           "type": "string"
         },
@@ -2398,10 +2387,8 @@
       "required": [
         "id",
         "title",
-        "report_type",
         "report_profile_id",
         "language",
-        "data_classification",
         "contract_version",
         "status",
         "created_at",

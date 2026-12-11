@@ -22,7 +22,7 @@ from sustainability_desk.api import app as api_app
 from sustainability_desk.contract.models import Report
 from sustainability_desk.contract.stored_report_state import StoredReportStateV4
 from sustainability_desk.diagnostics import Diagnostics
-from sustainability_desk.lightweight_report_generation import resolve_layout_images
+from sustainability_desk.report_generation import resolve_layout_images
 
 
 def test_diagnostics_composition_root_returns_the_authoritative_state() -> None:

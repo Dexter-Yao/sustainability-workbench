@@ -345,7 +345,7 @@ dialog[open] {
 }
 
 @media (max-width: 900px) {
-.gs-app-surface {
+  .gs-app-surface {
     padding: 0 !important;
   }
 
@@ -399,7 +399,7 @@ dialog[open] {
   }
 
   .gs-document-column {
-    padding: 0 0 40px !important;
+    padding: 0 40px 40px 12px !important;
   }
 
   .gs-score-entry {
@@ -432,15 +432,33 @@ dialog[open] {
   padding: 6px 10px;
 }
 
-/* 可编辑正文（generative/constrained）标记类——静息态无任何底色/边框（design.md §8「不给正文加背景色」）。
-   可编辑 vs 锁定靠字色区分（§5.1，见 nodes.tsx:64）；选中/编辑中/生成的瞬态高亮由内联样式驱动（§5.2/§5.5）。
-   本类仅作 .gs-controls 悬浮显隐的挂载点，不施加视觉。 */
-.gs-editable {
-  transition: box-shadow 0.15s;
+.gs-report-document [data-section-key] {
+  scroll-margin-block-start: calc(var(--topbar-height) + 16px);
+}
+
+/* Keep list continuations under their text and wide tables within the document column. */
+.gs-document-list-item {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  column-gap: 6px;
+}
+
+.gs-document-list-marker {
+  color: var(--muted-foreground);
+  user-select: none;
+}
+
+.gs-report-document .gs-table-frame {
+  overflow-x: auto;
 }
 
 /* 块控件簇（生成/审阅）：默认隐藏，悬浮块或聚焦时才显现——段落密集时不杂乱 */
 .gs-controls {
+  position: absolute;
+  inset-inline-start: 100%;
+  margin-inline-start: 4px;
+  top: 4px;
+  white-space: nowrap;
   opacity: 0;
   transition: opacity 0.15s;
 }

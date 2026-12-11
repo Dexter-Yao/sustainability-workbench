@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from sustainability_desk.persistence.lightweight_report_generations import _validate_completion
+from sustainability_desk.persistence.report_generations import _validate_completion
 from knowledge_package_fixtures import SSE_PACKAGE
 
 _FINGERPRINT = "a" * 64

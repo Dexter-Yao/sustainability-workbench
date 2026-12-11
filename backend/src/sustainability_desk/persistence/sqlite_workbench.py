@@ -8,12 +8,12 @@ from pathlib import Path
 from sustainability_desk.accounts.service import AccountContext
 from sustainability_desk.persistence.sqlite_accounts import ensure_local_owner, initialize_accounts
 from sustainability_desk.persistence.sqlite_db import SQLiteDatabase
-from sustainability_desk.persistence.lightweight_report_generations import initialize_report_generations
+from sustainability_desk.persistence.report_generations import initialize_report_generations
 from sustainability_desk.persistence.reports import initialize_reports
 from sustainability_desk.persistence.sqlite_worker_queue import create_worker_queue_schema
 
 _APPLICATION_ID = 0x53555354
-_SCHEMA_VERSION = 3
+_SCHEMA_VERSION = 4
 _MINIMUM_SQLITE_VERSION = (3, 38, 0)
 
 

@@ -13,7 +13,7 @@ const editorStyle: CSSProperties = {
   width: "100%",
   boxSizing: "border-box",
   margin: 0,
-  padding: "6px 10px",
+  padding: 0,
   border: "none",
   borderRadius: 6,
   outline: "none",
@@ -21,8 +21,8 @@ const editorStyle: CSSProperties = {
   overflow: "hidden",
   color: "var(--foreground)",
   background: "var(--background)",
-  boxShadow: "inset 0 0 0 2px var(--ring), var(--shadow-card)",
-  textIndent: "2em",
+  boxShadow: "0 0 0 2px var(--ring)",
+  textIndent: "inherit",
 };
 
 export function BlockTextEditor({

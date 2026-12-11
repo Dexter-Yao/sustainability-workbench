@@ -38,14 +38,13 @@ from sustainability_desk.contract.knowledge_packages import (
     knowledge_package_of,
 )
 from sustainability_desk.contract.report_profiles import (
-    DEFAULT_CUSTOMER_REPORT_TYPE,
     ReportProfileOperation,
     assert_report_profile_operation,
     default_report_profile_id,
     knowledge_package_for_profile,
 )
 from sustainability_desk.diagnostics import Diagnostics, diagnose_in_scope
-from sustainability_desk.lightweight_report_generation import (
+from sustainability_desk.report_generation import (
     resolve_layout_images,
     resolve_section_mapped_evidence,
 )
@@ -63,6 +62,7 @@ from sustainability_desk.api.account_router import router as account_router
 from sustainability_desk.api.reports_router import router as reports_router
 from sustainability_desk.api.material_router import router as material_router
 from sustainability_desk.api.health_router import router as health_router
+from sustainability_desk.api.model_settings_router import router as model_settings_router
 from sustainability_desk.api.report_generation_router import (
     router as report_generation_router,
 )
@@ -70,6 +70,7 @@ from sustainability_desk.accounts.local_session import LocalSessions
 from sustainability_desk.api.local_session import LoopbackAddress, install_local_sessions
 from sustainability_desk.api.static_frontend import mount_frontend
 from sustainability_desk.material.agent_worker import MaterialAgentWorker
+from sustainability_desk.llm.local_settings import LocalModelSettingsStore
 from sustainability_desk.persistence.sqlite_accounts import read_account_context
 from sustainability_desk.persistence.sqlite_db import SQLiteDatabase
 from sustainability_desk.api.structured_input_router import (
@@ -100,10 +101,9 @@ from sustainability_desk.persistence.section_generations import (
     unsuccessful_generation_results,
 )
 from sustainability_desk.persistence.export_archive import archive_export
-from sustainability_desk.persistence.product_telemetry import (
+from sustainability_desk.persistence.report_diagnostic_events import (
     record_export_blocked,
     record_page_error,
-    record_page_reached,
 )
 from sustainability_desk.persistence.generation_runs import (
     finish_generation_run_safely,
@@ -148,6 +148,7 @@ def create_local_app(
     sessions: LocalSessions,
     frontend_root: Path | None,
     worker: MaterialAgentWorker,
+    model_settings_store: LocalModelSettingsStore | None = None,
 ) -> FastAPI:
     """Serve the local workbench with its own protected API and supervised worker."""
     @asynccontextmanager
@@ -172,7 +173,9 @@ def create_local_app(
         docs_url=None, redoc_url=None, openapi_url=None,
     )
     app.state.database = database
+    app.state.model_settings_store = model_settings_store
     include_product_routes(app)
+    app.include_router(model_settings_router)
     install_local_sessions(app, address=address, sessions=sessions)
     if frontend_root is not None:
         mount_frontend(app, frontend_root)
@@ -256,14 +259,6 @@ async def diagnose_report(
     return diag
 
 
-class PageReachedRequest(BaseModel):
-    """页面到达上报：只接受既有 screenId，浏览器不能自定义事件语义。"""
-
-    model_config = ConfigDict(extra="forbid")
-
-    screen_id: str
-
-
 class PageErrorRequest(BaseModel):
     """前端错误上报：只接受位置与受控类型，错误消息与堆栈不进审计表。"""
 
@@ -271,18 +266,6 @@ class PageErrorRequest(BaseModel):
 
     screen_id: str
     kind: str
-
-
-@product_routes.post("/api/reports/{report_id}/telemetry/page-reached", status_code=204)
-async def report_page_reached(
-    body: PageReachedRequest, request: Request, user: CurrentUser, report_id: UUID
-) -> Response:
-    """记录页面到达。观测不得改变产品行为，未知 screenId 静默丢弃而非报错。"""
-    database, _context, _summary = await _account_report_context(
-        request, report_id, user, capability="can_edit_existing"
-    )
-    await record_page_reached(database, report_id, body.screen_id)
-    return Response(status_code=204)
 
 
 @product_routes.post("/api/reports/{report_id}/telemetry/page-error", status_code=204)
@@ -479,7 +462,7 @@ async def export_report(
         database, context, report_id, report_summary, report
     )
     if diag.blocking:
-        # 生成链路的 export_blocked 有台账，工作台这条 422 同样要落台账，否则漏斗不可见。
+        # Keep diagnostic codes for blocked exports in the local report log.
         await record_export_blocked(
             database,
             report_id,
@@ -1015,7 +998,7 @@ def quantitative_metric_summary_image(
     )
 
     package = knowledge_package_for_profile(
-        req.report_profile_id or default_report_profile_id(DEFAULT_CUSTOMER_REPORT_TYPE)
+        req.report_profile_id or default_report_profile_id()
     )
     try:
         png = render_quantitative_metric_summary(
@@ -1057,7 +1040,7 @@ def assessment_matrix(
     try:
         visible_set = parse_visible_materialities(visible) if visible is not None else None
         package = knowledge_package_for_profile(
-            report_profile_id or default_report_profile_id(DEFAULT_CUSTOMER_REPORT_TYPE)
+            report_profile_id or default_report_profile_id()
         )
         png = render_materiality_matrix(
             assessment, package=package, visible_materialities=visible_set
@@ -1087,7 +1070,7 @@ def prompt_config(user: CurrentUser) -> dict:
     # Account-level configuration has no report yet: it describes the default package new
     # reports are created on.
     package = knowledge_package_for_profile(
-        default_report_profile_id(DEFAULT_CUSTOMER_REPORT_TYPE)
+        default_report_profile_id()
     )
     report = load_package_contract(package)
     templates = load_topic_templates(package)

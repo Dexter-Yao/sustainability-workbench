@@ -115,7 +115,7 @@ function rowPresentation(facts: ReportRowFacts | undefined, t: Dictionary): {
 
 function ProcessAside() {
   const t = useT();
-  // 无报告语境下按轻量版完整路径展示步骤名；只列步骤名，不写时长与副说明（design.md §3.0/§7.2）。
+  // The empty report list shows the compilation steps (design.md §3.0 and §7.2).
   const steps = getIntakeSteps({
     collectsMaterialityAssessment: true,
     materialAgentEnabled: true,
@@ -274,7 +274,7 @@ export default function ReportListPage() {
   // 「新建报告」点击即创建服务端报告，不存在本地草稿模式：
   // 创建成功后设当前报告指针并进入分步流第一步；失败原样呈现原因，不静默。
   const [creating, setCreating] = useState(false);
-  // 建报先选报告类型（知识包 = 准则 × 语言）：清单与默认项由服务端投影，前端不硬编码。
+  // Load the available standards and report languages before creating a report.
   const [profileDialogOpen, setProfileDialogOpen] = useState(false);
   const [profileOptions, setProfileOptions] = useState<ReportProfileOption[]>([]);
   const [selectedProfileId, setSelectedProfileId] = useState<string | null>(null);
@@ -297,7 +297,7 @@ export default function ReportListPage() {
     setError(null);
     setCreating(true);
     try {
-      const created = await createReport(undefined, undefined, selectedProfileId);
+      const created = await createReport(selectedProfileId);
       setProfileDialogOpen(false);
       setCurrentReportId(account.account.id, created.id);
       router.push("/intake/info");
@@ -497,12 +497,6 @@ export default function ReportListPage() {
               </Button>
             </span>
           </div>
-          {account ? (
-            <p style={{ margin: "6px 0 0", fontSize: "var(--text-supporting-size)", color: "var(--muted-foreground)", display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-              {account.account.organization_name ?? account.account.email}
-            </p>
-          ) : null}
-
           <ul style={{ listStyle: "none", margin: "16px 0 0", padding: 0 }}>
             {activeReports.map((report) => {
               const presentation = rowPresentation(rowFacts[report.id], t);

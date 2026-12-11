@@ -1,5 +1,5 @@
 // ABOUTME: intake 步骤序列——根据当前报告 scope 与报告级主输入路径动态决定用户可见步骤。
-// ABOUTME: 两版共用一条固定四步序列；第 4 步「定性信息」恒在，所选路径的页面作为它的二级条目。
+// ABOUTME(en): The standalone intake groups the selected qualitative path under one navigation step.
 
 export type PrimaryInputMode = "materials" | "questions";
 
@@ -65,7 +65,7 @@ const TOPIC_QUESTIONS_STEP: IntakeStep = {
   screenLabel: "议题信息填写",
 };
 
-/** 基本信息步骤（两版共用，唯一 required 声明处）。 */
+/** The required report basics step. */
 const REPORT_BASICS_STEP: IntakeStep = {
   href: "/intake/info",
   key: "reportBasics",
@@ -146,7 +146,7 @@ export function getIntakeSteps(
  * 改写成「4 上传资料 / 5 资料处理」、questions 改写成「4 议题信息」，
  * 一级标签就随路径漂移，用户看不出这些页面同属「定性信息」，
  * 也失去回到二选一页的导航入口。因此一级恒为「定性信息」（去向恒为二选一
- * gateway，即换路径入口），总步数恒为 4。
+ * gateway，即换路径入口）。重要性评分是否显示由报告范围决定。
  *
  * `materialAgentEnabled=false` 时不存在可选的 materials 路径，直填是唯一去向，
  * 无需展开二级——一个下级等于没有下级。

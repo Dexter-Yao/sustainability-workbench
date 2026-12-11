@@ -154,8 +154,7 @@ export function ReportFileIntakePage() {
           <p style={{ margin: 0, maxWidth: 720, fontSize: "var(--text-label-size)", lineHeight: 1.7, color: "var(--muted-foreground)" }}>
             <strong style={{ color: "var(--foreground-secondary)" }}>{t.materialUpload.confirmBeforeNext}</strong>
           </p>
-          {/* 二选一路径的更改入口（design.md §3.1：两条路径页顶低调链接）；两版共用。
-              它是 materials 路径用户的自解出口：切回直填即可自行作答议题必答题。 */}
+          {/* The input path can be changed when an answer is needed (design.md §3.1). */}
           {scope.status === "ready" ? (
             <p style={{ margin: "4px 0 0", fontSize: "var(--text-supporting-size)", color: "var(--muted-foreground)" }}>
               {t.materialUpload.switchPrefix}

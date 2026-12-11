@@ -203,7 +203,7 @@ export function GsTableBlock({ blk, table, blockId }: { blk: Block; table: GsTab
   const ctrl: CSSProperties = { border: "none", background: "transparent", cursor: "pointer", color: MUTED, fontSize: 13, marginRight: 6 };
 
   return (
-    <div contentEditable={false}>
+    <div className="gs-table-frame" contentEditable={false}>
       <table
         style={{ borderCollapse: "collapse", width: "100%", tableLayout: "fixed", fontFamily: "var(--font-serif)", fontSize: 13, borderTop: "1.5px solid var(--border-strong)", borderBottom: "1.5px solid var(--border-strong)" }}
       >

@@ -1,5 +1,5 @@
 // ABOUTME: 全局顶栏（design.md §3.0）：所有登录后页面的共同祖先——品牌字标（链接首页）、当前报告名（纯文本）、
-// ABOUTME: 与账户邮箱菜单。顶栏不承载报告级动作；步骤导航与报告级去向（我的全部报告/当前报告交付物）在左栏 IntakeStepRail，保存态在内容区右上。
+// ABOUTME: 与本机账户菜单。顶栏不承载报告级动作；步骤导航与报告级去向（我的全部报告/当前报告交付物）在左栏 IntakeStepRail，保存态在内容区右上。
 "use client";
 
 import { useRouter } from "next/navigation";
@@ -139,7 +139,6 @@ export function AppTopBar({ showReportContext = true }: { showReportContext?: bo
 
   const currentReport = reports?.find((report) => report.id === activeReportId) ?? null;
 
-  // 顶栏账户标识用登录身份的邮箱（组织名称是选填项）。
   const accountIdentifier = account ? t.common.localAccount : "";
 
 
@@ -188,7 +187,7 @@ export function AppTopBar({ showReportContext = true }: { showReportContext?: bo
           「我的报告」在左栏报告组：报告列表页本身即该页，无左栏的生成交付页以
           页内面包屑承担返回入口。 */}
 
-      {/* 账户区：展示登录邮箱（无头像图标）；菜单只承载身份事实与退出登录。 */}
+      {/* The local account menu offers language selection and sign-out. */}
       <TopBarMenu
         ariaLabel={t.topBar.accountMenu}
         trigger={
@@ -206,13 +205,9 @@ export function AppTopBar({ showReportContext = true }: { showReportContext?: bo
           </span>
         }
       >
-        {account ? (
-          <div style={{ padding: "8px 10px", borderBottom: "1px solid var(--border)", marginBottom: 4 }}>
-            <p style={{ margin: 0, fontSize: "var(--text-label-size)", color: "var(--foreground)" }}>
-              {account.account.organization_name ?? t.common.localAccount}
-            </p>
-          </div>
-        ) : null}
+        <button type="button" role="menuitem" style={menuItemStyle} onClick={() => router.push("/settings/model")}>
+          {t.modelSettings.title}
+        </button>
         {/* 界面语言是用户偏好，与账户身份同属本菜单；报告内容语言由知识包决定，不在此切换。 */}
         <div style={{ padding: "6px 10px 2px", fontSize: "var(--text-overline-size)", color: "var(--muted-foreground)" }}>
           {t.common.languageGroup}

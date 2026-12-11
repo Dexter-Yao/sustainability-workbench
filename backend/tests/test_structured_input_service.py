@@ -30,7 +30,7 @@ from sustainability_desk.contract.stored_report_state import (
     StoredReportMetaV4,
     StoredReportStateV4,
 )
-from sustainability_desk.persistence.reports import LockedLightweightReportState
+from sustainability_desk.persistence.reports import StoredReportSnapshot
 from sustainability_desk.persistence import reports as reports_dal
 from sustainability_desk.quantitative_metrics import (
     quantitative_no_value_reasons,
@@ -54,8 +54,8 @@ from sustainability_desk.contract.structured_inputs import (
     quantitative_metrics_context_fingerprint,
 )
 from sustainability_desk.contract.topic_registry import applicable_scoring_topics
-from sustainability_desk.lightweight_report_readiness import (
-    parse_lightweight_report_readiness,
+from sustainability_desk.report_readiness import (
+    parse_report_readiness,
     structured_input_statuses,
 )
 from knowledge_package_fixtures import SSE_PACKAGE, SSE_REPORT_PROFILE_ID
@@ -63,8 +63,8 @@ from knowledge_package_fixtures import SSE_PACKAGE, SSE_REPORT_PROFILE_ID
 REPORT_ID = UUID("00000000-0000-0000-0000-000000000001")
 
 
-def _snapshot() -> LockedLightweightReportState:
-    return LockedLightweightReportState(
+def _snapshot() -> StoredReportSnapshot:
+    return StoredReportSnapshot(
         report_id=REPORT_ID,
         title="结构化输入测试",
         report_profile_id="sse_zh_hans@1",
@@ -283,7 +283,7 @@ def test_unbound_readiness_is_unverified_and_old_contract_is_rejected() -> None:
     # 定量是选填页：一项未作答不构成 missing，只是尚未被当前上下文验证。
     assert quantitative_status == "unverified"
 
-    old = LockedLightweightReportState(
+    old = StoredReportSnapshot(
         **{**snapshot.__dict__, "contract_version": "cv-retired"}
     )
     with pytest.raises(StructuredInputRequestError) as captured:
@@ -430,7 +430,7 @@ def test_scoped_freshness_distinguishes_unverified_stale_and_current() -> None:
         current_fingerprint=quantitative_fingerprint, package=SSE_PACKAGE,
     ) == "current"
 
-    readiness = parse_lightweight_report_readiness(
+    readiness = parse_report_readiness(
         report,
         assessment_input_status="stale",
         quantitative_metrics_status="current",
@@ -450,8 +450,8 @@ async def test_compare_and_save_structured_input_is_atomic(database, workbench) 
     report = await create_report(database, owner)
 
     def update(connection):
-        snapshot = reports_dal.lock_lightweight_v4_state(connection, owner, report.id, 1)
-        return reports_dal.save_locked_lightweight_v4_state(
+        snapshot = reports_dal.lock_report_snapshot(connection, owner, report.id, 1)
+        return reports_dal.save_locked_report_snapshot(
             connection, locked=snapshot, state=snapshot.state,
             event_type="assessment_input_replaced", event_payload={"contextFingerprint": "a" * 64},
         )
@@ -497,7 +497,7 @@ async def test_generic_put_preserves_locked_freshness_owner(
             "economic_environment_r02": QuantitativeMetricDraft(value="1")
         }
     )
-    locked = LockedLightweightReportState(
+    locked = StoredReportSnapshot(
         **{
             **snapshot.__dict__,
             "state": snapshot.state.model_copy(
@@ -521,7 +521,7 @@ async def test_generic_put_preserves_locked_freshness_owner(
         captured["state"] = state
         return 4
 
-    monkeypatch.setattr(reports_dal, "read_lightweight_v4_state", fake_lock)
+    monkeypatch.setattr(reports_dal, "read_report_snapshot", fake_lock)
     monkeypatch.setattr(
         reports_dal,
         "compare_and_set_report_state",
@@ -678,17 +678,17 @@ async def test_workbook_parse_happens_before_lock_and_audit_is_metadata_only(
 
     monkeypatch.setattr(
         reports_dal,
-        "get_lightweight_v4_snapshot",
+        "get_report_snapshot",
         fake_snapshot,
     )
     monkeypatch.setattr(
         "sustainability_desk.structured_input_service.asyncio.to_thread",
         fake_to_thread,
     )
-    monkeypatch.setattr(reports_dal, "lock_lightweight_v4_state", fake_lock)
+    monkeypatch.setattr(reports_dal, "lock_report_snapshot", fake_lock)
     monkeypatch.setattr(
         reports_dal,
-        "save_locked_lightweight_v4_state",
+        "save_locked_report_snapshot",
         fake_save,
     )
     service = StructuredInputService(knowledge_package=SSE_PACKAGE, 

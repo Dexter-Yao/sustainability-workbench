@@ -61,6 +61,7 @@ const REPORTLESS_ROUTES = new Set([
   "/",
   "/login",
   "/reports",
+  "/settings/model",
   // 生成与交付页不依赖报告编辑上下文：旧契约报告已生成的 Word 必须仍可查看下载，
   // 不得被 plan 加载链路的契约门禁整屏拦截（后端下载端点本就独立于契约版本）。
   "/reports/generation",

@@ -66,11 +66,11 @@ def test_stored_report_state_validates_structured_input_freshness() -> None:
 
 async def test_database_read_parses_stored_report_state(database, workbench) -> None:
     from sqlite_test_support import create_report, write_sql
-    from sustainability_desk.persistence.reports import ReportProfileMismatchError
+    from sustainability_desk.persistence.reports import InvalidStoredReportStateError
 
     owner = workbench[1].account_id
     report = await create_report(database, owner)
     assert (await reports.get_state(database, owner, report.id)).state["version"] == 4
     await write_sql(database, "UPDATE report_states SET state = ? WHERE report_id = ?", {"version": 3}, report.id)
-    with pytest.raises(ReportProfileMismatchError):
+    with pytest.raises(InvalidStoredReportStateError):
         await reports.get_state(database, owner, report.id)

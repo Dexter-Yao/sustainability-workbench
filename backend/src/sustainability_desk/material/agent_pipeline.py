@@ -208,7 +208,7 @@ async def enqueue_file_agent_for_binding(
         raise pipeline_dal.MaterialAgentPipelinePersistenceError(
             "当前报告未开通资料 Agent"
         )
-    report = await reports_dal.get_lightweight_v4_snapshot(
+    report = await reports_dal.get_report_snapshot(
         database,
         account_id,
         report_id,
@@ -310,7 +310,7 @@ async def enqueue_image_agent_for_binding(
         raise pipeline_dal.MaterialAgentPipelinePersistenceError(
             "当前报告未开通资料 Agent"
         )
-    report = await reports_dal.get_lightweight_v4_snapshot(
+    report = await reports_dal.get_report_snapshot(
         database,
         account_id,
         report_id,
@@ -763,7 +763,7 @@ async def synchronize_mapping_runs(
         raise pipeline_dal.MaterialAgentPipelinePersistenceError(
             "当前报告未开通资料 Agent"
         )
-    report_state = await reports_dal.get_lightweight_v4_snapshot(
+    report_state = await reports_dal.get_report_snapshot(
         database,
         account_id,
         report_id,
@@ -859,7 +859,7 @@ async def _current_mapping_task_assembly(
         report_id=report_id,
         required_capability="material_agent",
     )
-    report_state = await reports_dal.get_lightweight_v4_snapshot(
+    report_state = await reports_dal.get_report_snapshot(
         database,
         account_id,
         report_id,

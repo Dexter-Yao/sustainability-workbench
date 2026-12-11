@@ -1,4 +1,4 @@
-// ABOUTME: 标准版报告生成与交付页面，轮询服务端真实运行投影并执行客户交付物下载。
+// ABOUTME: Shows report generation and downloads from the saved generation run.
 // ABOUTME: 页面仅按公共运行状态决定轮询，不维护浏览器侧生成阶段或推断完成条件。
 // ABOUTME: 不依赖报告编辑上下文（路由在 REPORTLESS_ROUTES）：旧契约报告的已生成产物仍可查看下载，
 // ABOUTME: 报告指针直接读当前账户的 currentReportId，能力投影按需自取。
@@ -10,13 +10,11 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "
 import { Button } from "@/components/ui/Button";
 import { InlineAlert } from "@/components/ui/InlineAlert";
 import { AppShell } from "@/components/shell/AppShell";
-import { useAppOptional } from "@/lib/app-context";
 import { useT } from "@/lib/i18n/locale-context";
 import { useReportPreparation } from "@/components/shell/use-report-preparation";
 import { useAccount } from "@/lib/account-context";
 import { activeReportScope } from "@/lib/active-report-scope";
 import { generationEntryHref } from "@/lib/intake-steps";
-import { fetchReportPreparation } from "@/lib/material-workspace-api";
 import {
   currentReportId,
   getReportState,
@@ -72,16 +70,6 @@ export function ReportGenerationPage() {
     };
   }, [activeReportId]);
   const reportCapabilities = capabilitiesFact?.reportId === activeReportId ? capabilitiesFact.capabilities : null;
-  // 返回入口按报告级填报方式解析（questions 路径末步是议题信息页）；投影未到达时先按未选择兜底。
-  // 刷新令牌取 savedAt：填报方式经 PATCH 写入后会 bump 它，传 null 等于承认永不重取——
-  // 用户切换过填报方式再进本页，返回链接会指向旧路径的末步页。
-  // 与 IntakeStepRail / intake-step-navigation 消费同一字段时的令牌口径一致。
-  const generationApp = useAppOptional();
-  const entryPreparation = useReportPreparation(activeReportId, generationApp?.savedAt ?? null);
-  const entryHref = generationEntryHref(
-    activeReportScope(reportCapabilities),
-    entryPreparation?.primary_input_mode ?? null,
-  );
   const reportIdRef = useRef(activeReportId);
   const [generation, setGeneration] = useState<ReportGeneration | null>(null);
   const [loadedReportId, setLoadedReportId] = useState<string | null>(null);
@@ -134,25 +122,16 @@ export function ReportGenerationPage() {
   );
   const activeStatus = currentGeneration?.status;
 
-  // 生成完成后读取 preparation 投影：输入再变化时在交付区提示「可更新」，与分步流末步生成区同源。
-  // 状态记「哪份报告可更新」，展示值按当前报告与成功态派生，避免切换报告时残留。
-  const [updateAvailableReportId, setUpdateAvailableReportId] = useState<string | null>(null);
-  useEffect(() => {
-    if (!activeReportId || activeStatus !== "succeeded") return;
-    let active = true;
-    void fetchReportPreparation(activeReportId)
-      .then((preparation) => {
-        if (!active) return;
-        setUpdateAvailableReportId(preparation.report_update_available ? activeReportId : null);
-      })
-      .catch(() => {
-        if (active) setUpdateAvailableReportId(null);
-      });
-    return () => {
-      active = false;
-    };
-  }, [activeReportId, activeStatus]);
-  const updateAvailable = activeStatus === "succeeded" && updateAvailableReportId === activeReportId;
+  // Read navigation and freshness from the same preparation projection after loading the run.
+  const preparation = useReportPreparation(
+    loadedReportId === activeReportId ? activeReportId : null,
+    currentGeneration?.status === "succeeded" ? currentGeneration.run_id : null,
+  );
+  const entryHref = generationEntryHref(
+    activeReportScope(reportCapabilities),
+    preparation?.primary_input_mode ?? null,
+  );
+  const updateAvailable = activeStatus === "succeeded" && preparation?.report_update_available === true;
   useEffect(() => {
     if (!activeStatus || !isReportGenerationActive(activeStatus)) return;
     let cancelled = false;
@@ -231,10 +210,7 @@ export function ReportGenerationPage() {
           && loadedReportId === activeReportId
           && !currentGeneration ? (
             <section>
-              <p style={{ fontSize: "var(--text-supporting-size)", color: "var(--muted-foreground)" }}>
-                {t.generationPage.standardReport}
-              </p>
-              <h1 style={{ margin: "8px 0 0", fontSize: "var(--text-title-size)", fontWeight: 600, color: "var(--foreground)" }}>
+              <h1 style={{ margin: 0, fontSize: "var(--text-title-size)", fontWeight: 600, color: "var(--foreground)" }}>
                 {t.generationPage.notStarted}
               </h1>
               <p

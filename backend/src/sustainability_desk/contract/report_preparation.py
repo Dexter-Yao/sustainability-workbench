@@ -318,10 +318,7 @@ def project_report_preparation(
     primary_input_mode: Literal["materials", "questions"] | None = None,
     pending_description_href: str = "/materials",
 ) -> ReportPreparationProjection:
-    """从 Profile、V4 与资料运行摘要派生准备状态和首次生成资格。
-
-    议题引导问题的归属只由报告级填报方式决定；它们全部选填，不阻断生成。
-    """
+    """Project preparation from the saved inputs, source processing and report rules."""
 
     # 重要性评分在轻量版是 optional_empty；即使用户只保存了部分草稿，
     # preparation 也必须仍能解析最低输入义务，而不能把评分完整性伪装成生成门槛。
@@ -413,7 +410,7 @@ def project_report_preparation(
         material_summary = f"已接纳 {active_file_count} 份文件。"
     else:
         material_status = "optional_empty"
-        material_summary = "尚未上传文件；轻量版仍可继续生成。"
+        material_summary = "尚未上传文件，仍可继续生成。"
 
     return ReportPreparationProjection(
         report_id=report_id,
@@ -468,7 +465,7 @@ def project_report_preparation(
                                     package=knowledge_package_of(report),
                                 )
                                 if assessment_count
-                                else "尚未填写；不会阻断轻量版生成。"
+                                else "尚未填写，不影响生成报告。"
                             )
                         ),
                         action_label="填写或导入",
@@ -491,7 +488,7 @@ def project_report_preparation(
                     if metric_count and not quantitative_issues
                     else "请逐项填写数值或无数值原因。"
                     if required_quantitative_metric_keys is not None
-                    else "尚未填写；不会阻断轻量版生成。"
+                    else "尚未填写，不影响生成报告。"
                 ),
                 action_label="填写或导入",
             ),
@@ -568,7 +565,7 @@ def _topic_questions_area(
             summary=(
                 f"已回答 {answered} / {len(topic_items)} 个问题。"
                 if answered
-                else "尚未回答；不会阻断轻量版生成，回答越充分报告越具体。"
+                else "尚未回答，不影响生成。补充回答可让报告更具体。"
             ),
             action_label="填写议题信息" if not answered else "查看或修改",
         ),

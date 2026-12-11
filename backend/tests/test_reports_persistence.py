@@ -42,9 +42,7 @@ async def _create(database, principal, title="测试报告"):
         database,
         account_id=principal.account_id,
         title=title,
-        report_type="lightweight",
         report_profile_id="sse_zh_hans@1",
-        data_classification="customer",
         contract_version=contract_version(SSE_PACKAGE),
         initial_state=StoredReportStateV4.model_validate(STATE_V4),
 
@@ -56,8 +54,7 @@ async def test_create_report_writes_state_and_event(database, users):
     owner, _ = users
     summary = await _create(database, owner)
     assert summary.contract_version == contract_version(SSE_PACKAGE)
-    assert summary.report_type == "lightweight" and summary.report_profile_id == "sse_zh_hans@1"
-    assert summary.data_classification == "customer"
+    assert summary.report_profile_id == "sse_zh_hans@1"
 
     state = await dal.get_state(database, owner.account_id, summary.id)
     assert state.state_seq == 1 and state.state["version"] == 4
@@ -424,7 +421,7 @@ async def test_generic_channel_cannot_erase_server_owned_fields(database, users)
         seq,
     )
 
-    stored = await dal.get_lightweight_v4_snapshot(database, owner.account_id, summary.id)
+    stored = await dal.get_report_snapshot(database, owner.account_id, summary.id)
     assert stored.state.meta is not None
     assert stored.state.meta.primaryInputMode == "questions", (
         "generic 通道抹掉了服务端拥有的编排事实——保全失效"
@@ -458,7 +455,7 @@ async def test_declared_writer_can_write_its_own_field(database, users):
         writes=frozenset({"meta.primaryInputMode"}),
     )
 
-    stored = await dal.get_lightweight_v4_snapshot(database, owner.account_id, summary.id)
+    stored = await dal.get_report_snapshot(database, owner.account_id, summary.id)
     assert stored.state.meta is not None
     assert stored.state.meta.primaryInputMode == "materials"
 

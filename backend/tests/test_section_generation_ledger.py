@@ -221,7 +221,7 @@ def test_unsuccessful_generation_results_shares_success_semantics_with_apply():
 def test_incomplete_generation_user_message_is_actionable_without_internal_mechanics():
     from sustainability_desk.contract.fill import fill_report
     from sustainability_desk.contract.loader import load_contract
-    from sustainability_desk.lightweight_report_generation import (
+    from sustainability_desk.report_generation import (
         _incomplete_generation_user_message,
     )
 

@@ -52,9 +52,7 @@ async def _report(database, account_id):
         database,
         account_id=account_id,
         title="批次测试",
-        report_type="lightweight",
         report_profile_id="sse_zh_hans@1",
-        data_classification="customer",
         contract_version=contract_version(SSE_PACKAGE),
         initial_state=StoredReportStateV4.model_validate(STATE),
 

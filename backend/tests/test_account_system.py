@@ -1,5 +1,4 @@
 # ABOUTME(en): Verifies account status and report controls without a commercial profile.
-from datetime import datetime, timezone
 from uuid import uuid4
 
 from knowledge_package_fixtures import SSE_PACKAGE, SSE_REPORT_PROFILE_ID
@@ -10,14 +9,9 @@ from sustainability_desk.quantitative_metrics import all_quantitative_metrics
 
 
 def _context(status: str = "active") -> AccountContext:
-    now = datetime.now(timezone.utc)
     return AccountContext(
         account_id=uuid4(),
-        email=None,
-        organization_name=None,
         status=status,
-        registered_at=now,
-        last_active_at=now,
     )
 
 
@@ -45,7 +39,5 @@ def test_report_capabilities_project_the_knowledge_package() -> None:
     assert account.capabilities()["can_create_report"]
 
 
-def test_data_classification_describes_report_inputs() -> None:
-    assert CreateReportRequest().data_classification == "customer"
-    assert CreateReportRequest(data_classification="synthetic").data_classification == "synthetic"
-    assert CreateReportRequest(data_classification="customer").data_classification == "customer"
+def test_report_creation_accepts_profile_and_title() -> None:
+    assert set(CreateReportRequest.model_fields) == {"report_profile_id", "title"}

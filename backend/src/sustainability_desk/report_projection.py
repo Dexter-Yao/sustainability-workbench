@@ -1,7 +1,5 @@
-# ABOUTME: 轻量版报告级生成的公共投影、命令端口与客户交付物读取边界。
-# ABOUTME: 内部审计产物在服务层被结构性排除，Storage 引用和失败代码不会进入客户合同。
-# ABOUTME(en): Public projection, command port and customer deliverable read boundary of lightweight report generation.
-# ABOUTME(en): Internal audit artifacts are structurally excluded in the service; no Storage refs or failure codes leak.
+# ABOUTME: 报告生成的运行投影、命令入口与交付文件读取。
+# ABOUTME(en): Projects report runs and exposes the Word and review files to the local user.
 from __future__ import annotations
 
 import sqlite3
@@ -22,7 +20,7 @@ from sustainability_desk.contract.report_generation import (
     ReportGenerationEvent,
     ReportGenerationProjection,
 )
-from sustainability_desk.persistence import lightweight_report_generations as generations_dal
+from sustainability_desk.persistence import report_generations as generations_dal
 
 PUBLIC_ARTIFACT_KINDS: frozenset[str] = frozenset(
     {"word", "review"}
@@ -160,7 +158,7 @@ def _projection(
     )
 
 
-class LightweightReportGenerationService:
+class ReportGenerationService:
     """报告级 API 用例服务；Account/Report 授权由路由依赖先行裁决。"""
 
     def __init__(

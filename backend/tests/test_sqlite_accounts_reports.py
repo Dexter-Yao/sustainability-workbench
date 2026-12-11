@@ -22,8 +22,8 @@ from sustainability_desk.contract.stored_report_state import StoredReportStateV4
 from sustainability_desk.persistence import sqlite_accounts as accounts
 from sustainability_desk.persistence import reports
 from sustainability_desk.persistence.reports import (
+    InvalidStoredReportStateError,
     ReportNotFoundError,
-    ReportProfileMismatchError,
     ReportSummary,
     StateConflictError,
 )
@@ -47,9 +47,7 @@ async def _create_report(database: SQLiteDatabase, account_id: UUID) -> ReportSu
         database,
         account_id,
         title="合成报告",
-        report_type="lightweight",
         report_profile_id=SSE_REPORT_PROFILE_ID,
-        data_classification="synthetic",
         contract_version=contract_version(SSE_PACKAGE),
         initial_state=new_report_state(SSE_PACKAGE, today=date(2026, 11, 25)),
     )
@@ -79,7 +77,9 @@ async def test_empty_database_bootstraps_one_owner_and_reopens_a_report(
         accounts.ensure_local_owner(database), accounts.ensure_local_owner(database)
     )
     assert owner.account_id == parallel_owner.account_id
-    assert owner.api_projection()["account"]["email"] is None
+    assert owner.api_projection()["account"] == {
+        "id": str(owner.account_id), "status": "active", "onboarding_seen": [],
+    }
     assert owner.capabilities()["can_create_report"] is True
 
     assert await accounts.set_onboarding_seen(
@@ -107,9 +107,7 @@ async def test_empty_database_bootstraps_one_owner_and_reopens_a_report(
             "report_created",
             {
                 "contractVersion": summary.contract_version,
-                "reportType": "lightweight",
                 "reportProfileId": SSE_REPORT_PROFILE_ID,
-                "dataClassification": "synthetic",
             },
         )
     ]
@@ -123,15 +121,11 @@ async def test_a_different_valid_account_cannot_access_or_archive_the_report(
     other_id = uuid4()
 
     def seed_other(connection: sqlite3.Connection) -> None:
-        started = owner.registered_at.isoformat(timespec="microseconds")
-        connection.execute(
-            "INSERT INTO accounts (id, registered_at, last_active_at) VALUES (?, ?, ?)",
-            (str(other_id), started, started),
-        )
+        connection.execute("INSERT INTO accounts (id) VALUES (?)", (str(other_id),))
 
     await database.write(seed_other)
     assert await reports.list_reports(database, other_id) == []
-    for read in (reports.read_report_summary, reports.read_lightweight_v4_state):
+    for read in (reports.read_report_summary, reports.read_report_snapshot):
         with pytest.raises(ReportNotFoundError):
             await database.read(
                 partial(read, account_id=other_id, report_id=summary.id)
@@ -241,7 +235,7 @@ async def test_worker_can_compose_state_update_and_event_in_its_transaction(
     summary = await _create_report(database, owner.account_id)
 
     def complete(connection: sqlite3.Connection) -> None:
-        current = reports.read_lightweight_v4_state(
+        current = reports.read_report_snapshot(
             connection, owner.account_id, summary.id
         )
         updated = StoredReportStateV4.model_validate(
@@ -326,7 +320,7 @@ async def test_reads_reject_a_stored_state_outside_the_v4_contract(
         connection.execute("UPDATE report_states SET state = ?", ('{"version":3}',))
 
     await database.write(store_retired_state)
-    with pytest.raises(ReportProfileMismatchError):
+    with pytest.raises(InvalidStoredReportStateError):
         await reports.get_state(database, owner.account_id, summary.id)
 
 

@@ -1,7 +1,4 @@
-# ABOUTME: 轻量版报告上游准备状态解析器，把 Report 解析成可供诊断、导出和前端门禁共用的 typed readiness。
-# ABOUTME: 本模块只表达轻量版链路前置条件；不处理工作台正文质量或导出格式问题。
-# ABOUTME(en): Parses a Report into typed lightweight upstream readiness, shared by diagnostics, export and UI gates.
-# ABOUTME(en): Expresses only lightweight pipeline preconditions; not prose quality or export formatting problems.
+# ABOUTME(en): Checks report inputs for diagnostics, export and readiness screens.
 from __future__ import annotations
 
 from typing import Literal
@@ -187,7 +184,7 @@ def _add_assessment_issues(
                 LightweightReadinessIssue(
                     code="assessment_topic_not_applicable",
                     message=(
-                        "评分输入包含当前轻量版无需评分或不适用议题"
+                        "评分输入包含当前报告无需评分或不适用的议题"
                         f"「{registry_names.get(topic_id, topic_id)}」。"
                     ),
                     stageId="assessment_scoring",
@@ -275,7 +272,7 @@ def _add_metric_issues(
         )
 
 
-def parse_lightweight_report_readiness(
+def parse_report_readiness(
     report: Report,
     *,
     assessment_input_status: StructuredInputStatus | None = None,
@@ -447,7 +444,7 @@ def parse_stored_lightweight_report_readiness(
         context=context,
         allowed_metric_keys=allowed_metric_keys,
     )
-    return parse_lightweight_report_readiness(
+    return parse_report_readiness(
         report,
         assessment_input_status=assessment_status,
         quantitative_metrics_status=quantitative_status,

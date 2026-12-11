@@ -109,7 +109,7 @@ test("基本信息页：读者反馈联系三个输入框应对齐", async ({ pa
   await expect(page).toHaveURL(/\/intake\/info$/);
   await page.screenshot({ path: `${OUT}/01-info-full.png`, fullPage: true });
   // 埋点被守卫拦截属预期：它不参与渲染，拦截不影响已经画出来的版面。
-  const EXPECTED = [/^POST \/api\/reports\/[^/]+\/telemetry\//];
+  const EXPECTED = [/^POST \/api\/reports\/[^/]+\/telemetry\/page-error$/];
   expect(blocked.filter((entry) => !EXPECTED.some((pattern) => pattern.test(entry)))).toEqual([]);
 });
 
@@ -121,7 +121,7 @@ test("定量信息页：面包屑不应重复分组标题，拖放区应可见",
   await expect(page).toHaveURL(/\/intake\/metrics$/);
   await page.screenshot({ path: `${OUT}/02-metrics-full.png`, fullPage: true });
   // 埋点被守卫拦截属预期：它不参与渲染，拦截不影响已经画出来的版面。
-  const EXPECTED = [/^POST \/api\/reports\/[^/]+\/telemetry\//];
+  const EXPECTED = [/^POST \/api\/reports\/[^/]+\/telemetry\/page-error$/];
   expect(blocked.filter((entry) => !EXPECTED.some((pattern) => pattern.test(entry)))).toEqual([]);
 });
 
@@ -160,6 +160,6 @@ test("重要性评分页：拖放区应可见", async ({ page }) => {
     expect(geometry.rowWidth).toBeGreaterThanOrEqual(geometry.panelWidth);
   }
   // 埋点被守卫拦截属预期：它不参与渲染，拦截不影响已经画出来的版面。
-  const EXPECTED = [/^POST \/api\/reports\/[^/]+\/telemetry\//];
+  const EXPECTED = [/^POST \/api\/reports\/[^/]+\/telemetry\/page-error$/];
   expect(blocked.filter((entry) => !EXPECTED.some((pattern) => pattern.test(entry)))).toEqual([]);
 });

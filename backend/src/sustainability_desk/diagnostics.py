@@ -40,7 +40,7 @@ from sustainability_desk.llm.table_validate import (
 )
 from sustainability_desk.planner import load_topic_intake, load_topic_templates, with_topic_sections
 from sustainability_desk.quantitative_metrics import apply_quantitative_metrics_table_projection
-from sustainability_desk.lightweight_report_readiness import (
+from sustainability_desk.report_readiness import (
     LightweightReportReadiness,
     parse_stored_lightweight_report_readiness,
 )

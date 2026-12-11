@@ -24,6 +24,7 @@ import {
   type ReportGenerationIntent,
 } from "@/lib/report-generation-api";
 import { fetchGenerationModelOptions } from "@/lib/report-store";
+import { fetchModelSettings } from "@/lib/model-settings";
 import type { GenerationModelOption } from "@/lib/report-api.generated";
 
 /** 页尾生成区：四行紧凑清单 + 唯一 primary。资料行按传入的 file-intake 快照如实陈述。 */
@@ -71,7 +72,8 @@ export function GenerationSection({
   const generationIntentRef = useRef<ReportGenerationIntent | null>(null);
   // 可选生成模型由服务端裁定（只含凭据齐备者）；null 表示沿用服务端默认，
   // 不在客户端复制一份默认值，否则两处默认会各自漂移。
-  const [modelOptions, setModelOptions] = useState<GenerationModelOption[]>([]);
+  const [modelOptions, setModelOptions] = useState<GenerationModelOption[] | null>(null);
+  const [modelNames, setModelNames] = useState<Record<string, string>>({});
   const [defaultModelId, setDefaultModelId] = useState<string | null>(null);
   const [selectedModelId, setSelectedModelId] = useState<string | null>(null);
 
@@ -86,10 +88,15 @@ export function GenerationSection({
       .catch(() => {
         // 清单读取失败不阻断生成：省略 model_id 即由服务端用当前默认模型。
       });
+    void fetchModelSettings().then((settings) => {
+      if (!cancelled) setModelNames(settings.active_model_names);
+    }, () => {});
     return () => {
       cancelled = true;
     };
   }, []);
+
+  const missingModel = modelOptions?.length === 0;
 
   const refresh = useCallback(async () => {
     if (!activeReportId) return;
@@ -115,6 +122,7 @@ export function GenerationSection({
       || !scope.canGenerate
       || !preparation.generation_eligible
       || blockedFileCount > 0
+      || missingModel
       || processing
       || generationPending
     ) {
@@ -156,6 +164,7 @@ export function GenerationSection({
     assessmentNoticeAcknowledged,
     blockedFileCount,
     generationPending,
+    missingModel,
     preparation,
     processing,
     router,
@@ -182,9 +191,11 @@ export function GenerationSection({
         ? interpolate(t.generation.blockedByFile, { filename: intake?.sources.find((source) => source.parse_status === "failed")?.filename ?? t.generation.unparsableFile })
         : processing
           ? t.generation.materialsProcessingHint
-          : generationPending
-            ? t.generation.starting
-            : undefined;
+          : missingModel
+            ? t.modelSettings.missingModel
+            : generationPending
+              ? t.generation.starting
+              : undefined;
 
   return (
     <section aria-label={t.generation.heading} style={{ borderTop: "1px solid var(--border)", paddingTop: 22 }}>
@@ -238,7 +249,7 @@ export function GenerationSection({
         </li>
       </ul>
 
-      {modelOptions.length > 1 ? (
+      {modelOptions && modelOptions.length > 1 ? (
         <div style={{ margin: "0 0 16px", maxWidth: 640, display: "flex", alignItems: "center", gap: 10 }}>
           <label
             htmlFor="generation-model"
@@ -264,16 +275,22 @@ export function GenerationSection({
             {/* 空值＝不下发 model_id，由服务端用当前默认；默认项只标注、不在客户端硬编码。 */}
             <option value="">
               {defaultModelId
-                ? `${defaultModelId}${t.generation.modelDefaultSuffix}`
+                ? `${modelNames[defaultModelId] ?? defaultModelId}${t.generation.modelDefaultSuffix}`
                 : t.generation.modelLabel}
             </option>
             {modelOptions.map((option) => (
               <option key={option.model_id} value={option.model_id}>
-                {option.model_id}
+                {modelNames[option.model_id] ?? option.model_id}
               </option>
             ))}
           </select>
         </div>
+      ) : null}
+
+      {missingModel ? (
+        <Link href="/settings/model" className="mb-4 inline-block text-sm text-[color:var(--accent)]">
+          {t.modelSettings.title}
+        </Link>
       ) : null}
 
       {!preparation.generation_eligible && preparation.generation_blockers.length > 0 ? (

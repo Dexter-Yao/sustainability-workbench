@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime
 from uuid import UUID
 
 from sustainability_desk.accounts.report_execution_scope import (
@@ -10,7 +9,6 @@ from sustainability_desk.accounts.report_execution_scope import (
     execution_scope_for_package,
 )
 from sustainability_desk.contract.report_profiles import (
-    DEFAULT_CUSTOMER_REPORT_TYPE,
     default_report_profile_id,
     knowledge_package_for_profile,
 )
@@ -30,11 +28,7 @@ class AccountContext:
     """The persisted local identity and its app access state."""
 
     account_id: UUID
-    email: str | None
-    organization_name: str | None
     status: str
-    registered_at: datetime
-    last_active_at: datetime
     onboarding_seen: tuple[str, ...] = ()
 
     @property
@@ -46,7 +40,7 @@ class AccountContext:
         """Project account controls using the default report's knowledge package."""
         return {
             **report_capabilities(
-                self, report_profile_id=default_report_profile_id(DEFAULT_CUSTOMER_REPORT_TYPE),
+                self, report_profile_id=default_report_profile_id(),
             ),
             "can_create_report": self.active,
             "can_edit_existing": self.active,
@@ -57,11 +51,7 @@ class AccountContext:
         return {
             "account": {
                 "id": str(self.account_id),
-                "email": self.email,
-                "organization_name": self.organization_name,
                 "status": self.status,
-                "registered_at": self.registered_at.isoformat(),
-                "last_active_at": self.last_active_at.isoformat(),
                 "onboarding_seen": list(self.onboarding_seen),
             },
             "capabilities": self.capabilities(),

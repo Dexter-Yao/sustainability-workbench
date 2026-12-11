@@ -27,11 +27,13 @@ The launcher opens a single-use link for the workbench. If your browser does not
 
 ## Configure a model
 
-You can create a report and fill its inputs before configuring a model. For document processing and drafting, export provider variables or copy the [environment template](./backend/.env.example) to the ignored `backend/.env` file and set a provider there. Set `SUSTAINABILITY_DESK_DEFAULT_MODEL_ID` if you want a specific default model. Restart the launcher after changing its configuration. See [credential and data handling](./SECURITY.md#handling-of-credentials-and-company-data).
+You can create a report and fill its inputs before configuring a model. For document processing and drafting, open **Local account → Model settings**, select a provider, and enter the model ID, base URL, and API key. Save the profile, choose a default, and restart after queued and running model tasks finish. The launcher continues using the active settings while model tasks are unfinished.
+
+Profiles live in `~/.config/sustainability-desk/model.json` with owner-only access. For terminal setup, export variables or set them in the ignored `backend/.env` file. The [environment template](./backend/.env.example) lists the options. An explicit `SUSTAINABILITY_DESK_DEFAULT_MODEL_ID` takes precedence over the default selected in the settings screen. See [credential and data handling](./SECURITY.md#handling-of-credentials-and-company-data).
 
 ## Find and back up local data
 
-The data directory defaults to `~/.local/share/sustainability-desk`. Set `SUSTAINABILITY_DESK_DATA_DIR` to an absolute path to choose a different workbench. Stop the workbench before copying the entire data directory for a backup. Back up any separately configured trace directory with the same workbench.
+The data directory defaults to `~/.local/share/sustainability-desk`. Set `SUSTAINABILITY_DESK_DATA_DIR` to an absolute path to choose a different workbench. Stop the workbench before copying the entire data directory for a backup. Model profiles and an explicitly configured trace directory live separately.
 
 If the data directory contains an unsupported database, the launcher stops and preserves the original database. Choose a separate directory to start a new workbench.
 

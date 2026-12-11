@@ -102,7 +102,7 @@ class _MaterialService:
                     "href": "/intake/scoring",
                     "required_for_generation": False,
                     "status": "optional_empty",
-                    "summary": "尚未填写；不会阻断轻量版生成。",
+                    "summary": "尚未填写，不影响生成报告。",
                     "action_label": "填写或导入",
                 },
                 {
@@ -111,7 +111,7 @@ class _MaterialService:
                     "href": "/intake/metrics",
                     "required_for_generation": False,
                     "status": "optional_empty",
-                    "summary": "尚未填写；不会阻断轻量版生成。",
+                    "summary": "尚未填写，不影响生成报告。",
                     "action_label": "填写或导入",
                 },
                 {

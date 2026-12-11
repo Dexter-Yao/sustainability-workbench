@@ -35,16 +35,10 @@ export async function listReports(): Promise<ReportSummary[]> {
   return parseReportList(await res.json()).reports;
 }
 
-/**
- * 可创建的报告类型只有 lightweight 一种。与后端 DEFAULT_CUSTOMER_REPORT_TYPE 同源，
- * 创建端点只接受本值；调用点不各自写字面值。
- */
-export const DEFAULT_CUSTOMER_REPORT_TYPE: ReportSummary["report_type"] = "lightweight";
-
 /** 建报可选的报告配置清单；省略 reportProfileId 时由服务端选默认项。 */
 export async function fetchReportProfileOptions(): Promise<ReportProfileOptionsResponse> {
   const res = await localApiFetch("/api/reports/profiles");
-  if (!res.ok) throw await parseErrorResponse(res, "报告类型清单加载失败");
+  if (!res.ok) throw await parseErrorResponse(res, "报告配置清单加载失败");
   return parseReportProfileOptions(await res.json());
 }
 
@@ -58,17 +52,15 @@ export async function fetchGenerationModelOptions(): Promise<GenerationModelOpti
 }
 
 export async function createReport(
-  reportType: ReportSummary["report_type"] = DEFAULT_CUSTOMER_REPORT_TYPE,
+  reportProfileId: string,
   title?: string,
-  reportProfileId?: string,
 ): Promise<ReportSummary> {
   const res = await localApiFetch(`/api/reports`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
-      report_type: reportType,
+      report_profile_id: reportProfileId,
       ...(title ? { title } : {}),
-      ...(reportProfileId ? { report_profile_id: reportProfileId } : {}),
     }),
   });
   if (!res.ok) throw await parseErrorResponse(res, "新建报告失败");

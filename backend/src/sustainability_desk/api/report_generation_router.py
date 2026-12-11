@@ -26,10 +26,7 @@ from sustainability_desk.contract.report_generation import (
     CreateReportGenerationRequest,
     ReportGenerationProjection,
 )
-from sustainability_desk.contract.report_profiles import (
-    DEFAULT_CUSTOMER_REPORT_TYPE,
-    require_report_profile,
-)
+from sustainability_desk.contract.report_profiles import require_report_profile
 from sustainability_desk.persistence import reports as reports_dal
 from sustainability_desk.persistence.db import get_database
 from sustainability_desk.report_projection import (
@@ -39,9 +36,9 @@ from sustainability_desk.report_projection import (
     ReportGenerationConflictError,
     ReportGenerationEnqueuePort,
     ReportGenerationNotFoundError,
-    LightweightReportGenerationService,
+    ReportGenerationService,
 )
-from sustainability_desk.lightweight_report_generation import (
+from sustainability_desk.report_generation import (
     ReportGenerationInputNotReadyError,
     enqueue_report_generation,
     report_artifact_root,
@@ -124,7 +121,7 @@ async def authorized_report_projection(
     database: Database,
     enqueue_port: EnqueuePort,
     artifact_reader: ArtifactReader,
-) -> LightweightReportGenerationService:
+) -> ReportGenerationService:
     try:
         context = await read_account_context(database, user.account_id)
         summary = await reports_dal.get_report_summary(
@@ -140,18 +137,13 @@ async def authorized_report_projection(
         profile = require_report_profile(summary.report_profile_id)
     except ValueError as error:
         raise HTTPException(status_code=409, detail=str(error))
-    if profile.report_type != DEFAULT_CUSTOMER_REPORT_TYPE:
-        raise HTTPException(
-            status_code=409,
-            detail="该端点仅支持轻量版报告生成",
-        )
     capabilities = report_capabilities(
         context,
         report_profile_id=summary.report_profile_id,
     )
     if not capabilities["can_generate"]:
         raise HTTPException(status_code=403, detail="当前 Account 无权生成该报告")
-    return LightweightReportGenerationService(
+    return ReportGenerationService(
         database=database,
         account_id=context.account_id,
         report_id=report_id,
@@ -165,7 +157,7 @@ async def authorized_report_projection(
 
 
 Service = Annotated[
-    LightweightReportGenerationService,
+    ReportGenerationService,
     Depends(authorized_report_projection),
 ]
 

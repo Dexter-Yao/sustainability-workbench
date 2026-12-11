@@ -1,7 +1,5 @@
-# ABOUTME: 产品使用观测的写入边界——页面到达、前端错误与导出拦截，统一落 report_events。
-# ABOUTME: 只接受受控枚举与稳定标识；错误消息、用户输入与堆栈不进入本表，避免审计表承载用户数据。
-# ABOUTME(en): Write boundary for product usage observation — screen reached, frontend errors, blocked exports,
-# ABOUTME(en): all into report_events. Accepts controlled enums and stable ids only; no user input or stacks.
+# ABOUTME(en): Records frontend error categories and export diagnostic codes in the local report log.
+# ABOUTME(en): The events contain stable identifiers and omit browser messages, user input and stack traces.
 from __future__ import annotations
 
 import logging
@@ -14,28 +12,6 @@ from sustainability_desk.persistence.reports import append_report_event
 from sustainability_desk.persistence.sqlite_db import SQLiteDatabase
 
 logger = logging.getLogger(__name__)
-
-# 页面标识取自前端既有 screenId，不另立命名体系。
-type ScreenId = Literal[
-    "report-config",
-    "materiality-scoring",
-    "quantitative-intake",
-    "input-path",
-    "topic-questions",
-    "materials-upload",
-    "materials-processing",
-    "report-document",
-    "report-generation",
-    "reports",
-]
-
-# 错误只按类型分档：具体消息可能含用户填写的企业信息，不落审计表。
-type FrontendErrorKind = Literal[
-    "render_error",  # React 渲染期异常（ErrorBoundary 捕获）
-    "unhandled_rejection",  # 未处理的 Promise 拒绝
-    "runtime_error",  # window.onerror
-    "chunk_load_error",  # 静态资源加载失败，通常是发布期缓存错配
-]
 
 _SCREEN_IDS: frozenset[str] = frozenset(
     (
@@ -58,10 +34,12 @@ _ERROR_KINDS: frozenset[str] = frozenset(
 
 
 def is_known_screen(screen_id: str) -> bool:
+    """Check whether the report log accepts this screen ID."""
     return screen_id in _SCREEN_IDS
 
 
 def is_known_error_kind(kind: str) -> bool:
+    """Check whether the report log accepts this frontend error category."""
     return kind in _ERROR_KINDS
 
 
@@ -78,17 +56,7 @@ async def _record_event(
             connection, report_id, actor=actor, event_type=event_type, payload=payload,
         ))
     except sqlite3.Error:
-        logger.exception("产品观测写入失败 event_type=%s report_id=%s", event_type, report_id)
-
-
-async def record_page_reached(
-    database: SQLiteDatabase, report_id: UUID, screen_id: str
-) -> None:
-    """Record a known screen without making the product action depend on telemetry."""
-    if not is_known_screen(screen_id):
-        logger.warning("忽略未知 screenId 的页面到达事件")
-        return
-    await _record_event(database, report_id, actor="user", event_type="page_reached", payload={"screenId": screen_id})
+        logger.exception("本机排障事件写入失败 event_type=%s report_id=%s", event_type, report_id)
 
 
 async def record_page_error(

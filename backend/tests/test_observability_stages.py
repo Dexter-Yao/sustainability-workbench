@@ -20,7 +20,7 @@ from sustainability_desk.observability.stages import (
     open_stage,
     require_current_stage,
 )
-from sustainability_desk.lightweight_report_generation import (
+from sustainability_desk.report_generation import (
     DELIVERY_RENDER_STAGE,
     DOCX_WORD_STAGE,
     MODULE_TITLES_STAGE,

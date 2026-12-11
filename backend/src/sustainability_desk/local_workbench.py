@@ -14,6 +14,7 @@ import uvicorn
 from sustainability_desk.accounts.local_session import LocalSessions
 from sustainability_desk.api.app import create_local_app
 from sustainability_desk.api.local_session import LOOPBACK_HOST, LoopbackAddress
+from sustainability_desk.llm.local_settings import LocalModelSettingsStore
 from sustainability_desk.material.agent_worker import MaterialAgentWorker
 from sustainability_desk.material.intake.storage import MaterialStorageClient
 from sustainability_desk.persistence.settings import BACKEND, persistence_settings
@@ -38,6 +39,9 @@ async def _run(args: argparse.Namespace) -> None:
     settings.local_storage_root.mkdir(mode=0o700, exist_ok=True)
     settings.artifact_root.mkdir(mode=0o700, exist_ok=True)
     database, owner = await open_sqlite_workbench(settings.database_path)
+    model_settings_store = LocalModelSettingsStore.for_launcher()
+    catalog = await model_settings_store.activate_for_launch(database)
+    catalog.install()
     sessions = LocalSessions(owner.account_id)
     worker = MaterialAgentWorker(database=database, storage=MaterialStorageClient(settings), worker_id=f"workbench-{os.getpid()}")
     with socket.socket() as listener:
@@ -49,6 +53,7 @@ async def _run(args: argparse.Namespace) -> None:
         app = create_local_app(
             database=database, address=address, sessions=sessions,
             frontend_root=_DEFAULT_FRONTEND, worker=worker,
+            model_settings_store=model_settings_store,
         )
         launch_url = f"{address.origin}/login#launch_code={sessions.issue_launch_code()}"
         config = uvicorn.Config(app, host=LOOPBACK_HOST, port=address.port, proxy_headers=False, ws="none", access_log=False)

@@ -241,7 +241,7 @@ async def test_local_account_can_create_the_twenty_first_active_report(database,
             created_ids = set()
             for index in range(21):
                 created = await client.post("/api/reports", json={
-                    "title": f"合成验收报告 {index + 1}", "data_classification": "synthetic",
+                    "title": f"合成验收报告 {index + 1}",
                 })
                 assert created.status_code == 201, created.text
                 created_ids.add(created.json()["id"])

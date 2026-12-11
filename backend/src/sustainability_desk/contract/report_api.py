@@ -20,11 +20,11 @@ from sustainability_desk.contract.models import (
 )
 from sustainability_desk.contract.structured_inputs import StructuredInputStatus
 from sustainability_desk.quantitative_metrics import QuantitativeMetricDef
-from sustainability_desk.lightweight_report_readiness import LightweightReportReadiness
+from sustainability_desk.report_readiness import LightweightReportReadiness
 from sustainability_desk.contract.block_provenance import ReportBlockProvenanceProjection
 from sustainability_desk.contract.report_lineage import ReportLineageProjection
 from sustainability_desk.contract.language import Language
-from sustainability_desk.contract.report_profiles import ReportType, knowledge_package_for_profile
+from sustainability_desk.contract.report_profiles import knowledge_package_for_profile
 from sustainability_desk.contract.report_preparation import ReportPreparationProjection
 from sustainability_desk.contract.report_generation import ReportGenerationProjection
 from sustainability_desk.contract.stored_report_state import StoredReportStateV4
@@ -56,11 +56,9 @@ class ReportSummaryResponse(ReportApiModel):
 
     id: UUID
     title: str
-    report_type: ReportType
     report_profile_id: str
     # Output language of the report, derived from its Profile's knowledge package (BCP 47).
     language: Language
-    data_classification: Literal["synthetic", "customer"]
     contract_version: str
     status: Literal["active", "archived"]
     created_at: str

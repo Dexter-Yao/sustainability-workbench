@@ -21,7 +21,7 @@ from sustainability_desk.material.mapping.scope import MappingBlockTask, Mapping
 from sustainability_desk.material.mapping.snapshot import MaterialSetMember, build_frozen_mapping_plan, build_material_set_snapshot
 from sustainability_desk.persistence import material_agent_pipeline as pipeline
 from sustainability_desk.persistence import material_intake
-from sustainability_desk.persistence import lightweight_report_generations as generations
+from sustainability_desk.persistence import report_generations as generations
 from sustainability_desk.persistence.settings import persistence_settings
 from sustainability_desk.persistence.sqlite_workbench import open_sqlite_workbench
 

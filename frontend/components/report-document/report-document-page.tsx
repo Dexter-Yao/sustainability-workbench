@@ -58,7 +58,7 @@ import { DocumentRenderer } from "./document-renderer";
 import { useWordExport } from "./use-word-export";
 
 type Gate = "checking" | "ready" | "not_generated";
-const NARROW_QUERY = "(max-width: 900px)";
+const NARROW_QUERY = "(max-width: 1180px)";
 
 const skeletonBar = (width: string): CSSProperties => ({
   height: 14,
@@ -327,7 +327,7 @@ export function ReportDocumentPage() {
     if (hash) document.getElementById(hash)?.scrollIntoView({ block: "start" });
   }, [gate]);
 
-  // Narrow screens turn the docked provenance panel into a drawer (same breakpoint as the shell).
+  // Switch to a drawer before the two side columns squeeze the report on a small laptop.
   const [narrow, setNarrow] = useState(false);
   useEffect(() => {
     const query = window.matchMedia(NARROW_QUERY);
@@ -549,7 +549,7 @@ export function ReportDocumentPage() {
           ) : null}
         </AppShell>
 
-        {gate === "ready" && narrow && selectedBlockId ? (
+        {gate === "ready" && narrow && selectedBlockId && !editingBlockId ? (
           <SideDrawer labelId="block-provenance-title" onClose={() => setSelectedBlockId(null)} width={380}>
             {panel}
           </SideDrawer>

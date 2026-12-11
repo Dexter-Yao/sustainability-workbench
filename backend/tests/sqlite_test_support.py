@@ -32,10 +32,7 @@ async def insert_account(database: SQLiteDatabase) -> UUID:
     account_id = uuid4()
 
     def write(connection: sqlite3.Connection) -> None:
-        execute(
-            connection, "INSERT INTO accounts(id, registered_at, last_active_at) VALUES (?, utc_now(), utc_now())",
-            account_id,
-        )
+        execute(connection, "INSERT INTO accounts(id) VALUES (?)", account_id)
 
     await database.write(write)
     return account_id
@@ -44,8 +41,8 @@ async def insert_account(database: SQLiteDatabase) -> UUID:
 async def create_report(database: SQLiteDatabase, account_id: UUID) -> reports.ReportSummary:
     """Create a synthetic report through the real repository."""
     return await reports.create_report(
-        database, account_id, title="合成报告", report_type="lightweight",
-        report_profile_id=SSE_REPORT_PROFILE_ID, data_classification="synthetic",
+        database, account_id, title="合成报告",
+        report_profile_id=SSE_REPORT_PROFILE_ID,
         contract_version=contract_version(SSE_PACKAGE), initial_state=new_report_state(SSE_PACKAGE),
     )
 

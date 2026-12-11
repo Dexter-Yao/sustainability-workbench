@@ -28,8 +28,9 @@ vi.mock("@/lib/report-generation-api", async () => {
   };
 });
 
+const fetchReportPreparation = vi.fn();
 vi.mock("@/lib/material-workspace-api", () => ({
-  fetchReportPreparation: vi.fn(async () => ({ report_update_available: false })),
+  fetchReportPreparation: (...args: unknown[]) => fetchReportPreparation(...args),
 }));
 
 const getReportState = vi.fn();
@@ -66,6 +67,8 @@ afterEach(cleanup);
 
 beforeEach(() => {
   fetchLatestReportGeneration.mockReset();
+  fetchReportPreparation.mockReset();
+  fetchReportPreparation.mockResolvedValue({ report_update_available: false });
   getReportState.mockReset();
   getReportState.mockResolvedValue({
     state: { version: 4 },
@@ -76,6 +79,32 @@ beforeEach(() => {
 });
 
 describe("ReportGenerationPage（REPORTLESS）", () => {
+  it("在版本查询返回前标明下载文件来自生成时的版本", async () => {
+    let finishPreparation!: (value: { report_update_available: boolean }) => void;
+    fetchReportPreparation.mockReturnValueOnce(new Promise((resolve) => {
+      finishPreparation = resolve;
+    }));
+    fetchLatestReportGeneration.mockResolvedValueOnce(generation({
+      status: "succeeded",
+      result_report_state_seq: 2,
+      artifacts: [{
+        artifact_id: "word-1", kind: "word", filename: "report.docx",
+        media_type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        download_href: "/api/report.docx",
+      }],
+    }));
+
+    render(<ReportGenerationPage />);
+    await screen.findByText("report.docx");
+    expect(fetchReportPreparation).toHaveBeenCalledWith(reportId);
+    expect(fetchReportPreparation).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("heading", { name: "生成时的文件" })).toBeTruthy();
+
+    await act(async () => finishPreparation({ report_update_available: true }));
+    expect(screen.getByRole("heading", { name: "生成时的文件" })).toBeTruthy();
+    expect(screen.getByRole("status").textContent).toContain("报告或资料已更新");
+  });
+
   it("从账户当前报告指针读取报告，轮询观察 run 从运行中推进到成功", async () => {
     fetchLatestReportGeneration.mockResolvedValueOnce(generation({ status: "running" }));
 

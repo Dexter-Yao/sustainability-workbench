@@ -43,7 +43,7 @@ from sustainability_desk.observability.block_trace_facts import (
     BlockTraceFacts,
     read_block_trace_facts,
 )
-from sustainability_desk.persistence import lightweight_report_generations as generation_dal
+from sustainability_desk.persistence import report_generations as generation_dal
 from sustainability_desk.persistence import material_agent_pipeline as pipeline_dal
 from sustainability_desk.persistence import reports as reports_dal
 from sustainability_desk.report_review_packages import block_evidence_basis, consumed_metrics

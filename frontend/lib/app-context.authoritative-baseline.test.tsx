@@ -39,11 +39,8 @@ vi.mock("@/lib/auth-context", () => ({ useAuth: () => authValue }));
 const accountSnapshot = {
   account: {
     id: "account-1",
-    email: "test@example.com",
-    organization_name: "测试企业",
     status: "active",
-    registered_at: "2026-01-01T00:00:00Z",
-    last_active_at: null,
+    onboarding_seen: [],
   },
   capabilities: {
     allowed_report_section_ids: [],

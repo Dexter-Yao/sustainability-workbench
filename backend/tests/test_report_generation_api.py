@@ -23,12 +23,12 @@ from sustainability_desk.contract.report_generation import (
     ReportArtifactProjection,
     ReportGenerationProjection,
 )
-from sustainability_desk.persistence import lightweight_report_generations as generations_dal
+from sustainability_desk.persistence import report_generations as generations_dal
 from sustainability_desk.report_projection import (
     ReportArtifactDownload,
     ReportGenerationArtifactNotFoundError,
     ReportGenerationNotFoundError,
-    LightweightReportGenerationService,
+    ReportGenerationService,
 )
 
 REPORT_ID = UUID("10000000-0000-0000-0000-000000000001")
@@ -129,8 +129,8 @@ def _artifact(
     }
 
 
-def _service(reader: _ArtifactReader) -> LightweightReportGenerationService:
-    return LightweightReportGenerationService(
+def _service(reader: _ArtifactReader) -> ReportGenerationService:
+    return ReportGenerationService(
         database=object(),
         account_id=ACCOUNT_ID,
         report_id=REPORT_ID,

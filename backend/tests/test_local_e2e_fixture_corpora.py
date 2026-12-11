@@ -20,7 +20,7 @@ from local_e2e_fixture import (
 from sustainability_desk.export.docx_renderer import render_docx
 from sustainability_desk.export.format_profile import load_format_profile
 from sustainability_desk.export.normalize_template import normalize_template
-from sustainability_desk.lightweight_report_readiness import parse_lightweight_report_readiness
+from sustainability_desk.report_readiness import parse_report_readiness
 
 FIXTURE_ROOT = Path(__file__).resolve().parent / "fixtures" / "local_e2e"
 CORPORA = [
@@ -54,7 +54,7 @@ def test_corpus_recipe_synthesizes_a_generation_ready_report(recipe_path: str, m
     assert diagnostics == diagnose(original, stored_state=state)
     assert diagnostics.blocking
     assert report.assessment is not None and report.assessment.topics
-    readiness = parse_lightweight_report_readiness(report)
+    readiness = parse_report_readiness(report)
     assert readiness.readyForWorkbench, [issue.model_dump() for issue in readiness.issues]
     assert not evaluate_disclosure_coverage(report).attention_findings
 

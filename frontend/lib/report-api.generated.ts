@@ -106,10 +106,8 @@ export interface ReportApiContractBundle {
 export interface ReportSummaryResponse {
   id: string;
   title: string;
-  report_type: "lightweight";
   report_profile_id: string;
   language: "zh-Hans" | "zh-Hant" | "en";
-  data_classification: "synthetic" | "customer";
   contract_version: string;
   status: "active" | "archived";
   created_at: string;

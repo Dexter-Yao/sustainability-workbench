@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Iterable, Literal
 from uuid import UUID, uuid4
 
 if TYPE_CHECKING:
-    from sustainability_desk.persistence.lightweight_report_generations import (
+    from sustainability_desk.persistence.report_generations import (
         ReportGenerationRunRecord,
     )
 
@@ -339,11 +339,11 @@ class MaterialWorkspaceService:
         except material_dal.MaterialOwnershipError as error:
             raise MaterialNotFoundError("报告资料工作区不存在") from error
 
-    async def _workspace_and_report(self, workspace_id: UUID) -> tuple[MaterialSnapshot, reports_dal.LockedLightweightReportState]:
-        def read(connection: sqlite3.Connection) -> tuple[MaterialSnapshot, reports_dal.LockedLightweightReportState]:
+    async def _workspace_and_report(self, workspace_id: UUID) -> tuple[MaterialSnapshot, reports_dal.StoredReportSnapshot]:
+        def read(connection: sqlite3.Connection) -> tuple[MaterialSnapshot, reports_dal.StoredReportSnapshot]:
             return (
                 material_dal.get_snapshot(connection, account_id=self.account_id, workspace_id=workspace_id),
-                reports_dal.read_lightweight_v4_state(connection, self.account_id, self.report_id),
+                reports_dal.read_report_snapshot(connection, self.account_id, self.report_id),
             )
 
         return await self.database.read(read)
@@ -752,7 +752,7 @@ class MaterialWorkspaceService:
     async def get_report_preparation(self) -> dict:
         """返回轻量版四类并行输入与最低生成资格的唯一公共投影。"""
 
-        report = await reports_dal.get_lightweight_v4_snapshot(
+        report = await reports_dal.get_report_snapshot(
             self.database,
             self.account_id,
             self.report_id,
@@ -763,7 +763,7 @@ class MaterialWorkspaceService:
             latest_material_set_snapshot,
             material_pipeline_status,
         )
-        from sustainability_desk.persistence.lightweight_report_generations import (
+        from sustainability_desk.persistence.report_generations import (
             latest_successful_generation,
         )
 

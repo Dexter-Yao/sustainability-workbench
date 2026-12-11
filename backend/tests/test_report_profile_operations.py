@@ -46,10 +46,8 @@ def test_gate_still_rejects_a_profile_with_workbench_disabled() -> None:
     """
 
     disabled = ReportProfile(
-        report_type="lightweight",
         display_name="仅用于闸门断言的关闭档",
         knowledge_package="sse_zh_hans",
-        requires_synthetic_data=False,
         generation_required_field_ids=("company_registered_name",),
         workbench_enabled=False,
     )
@@ -60,7 +58,7 @@ def test_gate_still_rejects_a_profile_with_workbench_disabled() -> None:
 def test_report_profile_options_expose_every_package_without_capability_fields() -> None:
     """建报选项覆盖全部已注册 Profile，且只暴露选择所需事实。
 
-    能力字段（workbench_enabled、generation_required_field_ids、requires_synthetic_data）
+    能力字段（workbench_enabled、generation_required_field_ids）
     是服务端裁决依据，不进客户端投影——客户端按 id 请求，不自行解释能力。
     """
 
@@ -71,9 +69,8 @@ def test_report_profile_options_expose_every_package_without_capability_fields()
 
     # gri_en 已封存（package.yaml 的 sealed: true），不绑定 profile、建报不可选。
     assert set(by_id) == set(ALL_SELECTABLE)
-    # 默认选中项是产品配置（report_profiles.yaml 的 defaults），会随目标市场调整；
-    # 此处只断言它确实取自该配置且是可选项之一，不复刻具体取值。
-    assert options.default_report_profile_id == default_report_profile_id("lightweight")
+    # The default comes from the same registry as the selectable profiles.
+    assert options.default_report_profile_id == default_report_profile_id()
     assert options.default_report_profile_id in by_id
     assert by_id["hkex_zh_hant@1"].language == "zh-Hant"
     assert by_id["hkex_en@1"].language == "en"

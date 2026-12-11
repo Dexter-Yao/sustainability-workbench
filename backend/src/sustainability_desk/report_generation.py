@@ -1,6 +1,6 @@
-# ABOUTME: 编排轻量版显式生成命令、完整 Report revision、Word 与双审阅包。
+# ABOUTME: 编排整份报告生成、修订保存与 Word 交付。
 # ABOUTME: 仅经冻结资料快照和 Mapping 决定进入模型上下文；失败不会替换当前报告版本。
-# ABOUTME(en): Orchestrates the explicit lightweight generation command, Report revisions, Word and two review packages.
+# ABOUTME(en): Orchestrates report generation, saved revisions and Word delivery.
 # ABOUTME(en): Only the frozen material snapshot and Mapping decide model context; failure never replaces the version.
 from __future__ import annotations
 
@@ -125,7 +125,7 @@ from sustainability_desk.material.mapping.snapshot import FrozenMappingPlan
 from sustainability_desk.persistence import material_agent_pipeline as pipeline_dal
 from sustainability_desk.persistence import material_intake as material_dal
 from sustainability_desk.persistence import reports as reports_dal
-from sustainability_desk.persistence import lightweight_report_generations as generation_dal
+from sustainability_desk.persistence import report_generations as generation_dal
 from sustainability_desk.persistence.section_generations import (
     apply_generation_results,
     unsuccessful_generation_results,
@@ -467,7 +467,7 @@ async def enqueue_report_generation(
         account_id=account_id,
         report_id=report_id,
     )
-    report_snapshot = await reports_dal.get_lightweight_v4_snapshot(
+    report_snapshot = await reports_dal.get_report_snapshot(
         database,
         account_id,
         report_id,
@@ -1582,7 +1582,7 @@ class _GenerationInputs:
     """
 
     execution_scope: EffectiveReportScope
-    report_snapshot: reports_dal.LockedLightweightReportState
+    report_snapshot: reports_dal.StoredReportSnapshot
     material_snapshot: pipeline_dal.MaterialSetSnapshotRecord
     mapping_results: tuple[pipeline_dal.ValidatedMappingResult, ...]
     report: Report
@@ -1649,7 +1649,7 @@ async def _resolve_generation_inputs(
         account_id=lease.account_id,
         report_id=lease.report_id,
     )
-    report_snapshot = await reports_dal.get_lightweight_v4_snapshot(
+    report_snapshot = await reports_dal.get_report_snapshot(
         database,
         lease.account_id,
         lease.report_id,

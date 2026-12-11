@@ -31,7 +31,6 @@ from sustainability_desk.contract.report_api import (
 )
 from sustainability_desk.contract.structured_inputs import StructuredInputWorkbookError
 from sustainability_desk.contract.report_profiles import (
-    DEFAULT_CUSTOMER_REPORT_TYPE,
     default_report_profile_id,
     knowledge_package_for_profile,
 )
@@ -116,10 +115,10 @@ async def _raise_domain_error(
             status_code=404,
             detail={"code": "report_not_found", "message": "报告不存在。"},
         ) from error
-    if isinstance(error, reports_dal.ReportProfileMismatchError):
+    if isinstance(error, reports_dal.InvalidStoredReportStateError):
         response = StructuredInputPreconditionResponse(
             code="simplified_v4_required",
-            message="结构化输入仅适用于轻量版 V4 报告，请使用对应报告流程。",
+            message="当前报告的保存状态无法读取，请重新打开报告。",
         )
         return JSONResponse(
             status_code=409,
@@ -510,7 +509,7 @@ async def get_unified_workbook_blank_template(
     # The account-level blank master follows the default package new reports are created on.
     content = await asyncio.to_thread(
         blank_unified_workbook_template,
-        knowledge_package_for_profile(default_report_profile_id(DEFAULT_CUSTOMER_REPORT_TYPE)),
+        knowledge_package_for_profile(default_report_profile_id()),
     )
     return Response(
         content=content,

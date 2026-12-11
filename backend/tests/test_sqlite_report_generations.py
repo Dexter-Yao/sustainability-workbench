@@ -16,11 +16,11 @@ from sustainability_desk.accounts.service import CapabilityDeniedError
 from sustainability_desk.contract.contract_version import contract_version
 from sustainability_desk.contract.new_report_state import new_report_state
 from sustainability_desk.contract.stored_report_state import StoredReportStateV4
-from sustainability_desk.persistence import lightweight_report_generations as generations
+from sustainability_desk.persistence import report_generations as generations
 from sustainability_desk.persistence import material_agent_pipeline as pipeline
 from sustainability_desk.persistence import material_intake
 from sustainability_desk.material.mapping.snapshot import build_material_set_snapshot
-from sustainability_desk.persistence.lightweight_report_generations import (
+from sustainability_desk.persistence.report_generations import (
     PlannedReportRevision,
     ReportArtifactWrite,
     ReportGenerationConflictError,
@@ -71,9 +71,7 @@ async def generation(tmp_path: Path) -> Generation:
         database,
         owner.account_id,
         title="合成报告",
-        report_type="lightweight",
         report_profile_id=SSE_REPORT_PROFILE_ID,
-        data_classification="synthetic",
         contract_version=contract_version(SSE_PACKAGE),
         initial_state=state,
     )

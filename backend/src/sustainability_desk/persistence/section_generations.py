@@ -100,7 +100,7 @@ def section_generation_input_fingerprint(
 
     ``material_set_fingerprint`` 是冻结资料集合的指纹。整节重写开始消费冻结 Mapping 之后，
     资料变化必须让指纹变化，否则新鲜度会在资料已更新时恒报 `fresh`——用户看不到「可更新」。
-    报告级指纹同样把 `materialSet` 折进去（见 `lightweight_report_generation`）。
+    报告级指纹同样把 `materialSet` 折进去（见 `report_generation`）。
     """
     from sustainability_desk.llm.generate_all import blocks_for_section
     from sustainability_desk.llm.generate import prepare_generation_context
@@ -285,7 +285,7 @@ async def complete_batch(
             _fail_batch(connection, batch.id, "lease_expired")
             return GenerationBatchStatusConflictError(batch.section_key)
         try:
-            current = reports_dal.lock_lightweight_v4_state(
+            current = reports_dal.lock_report_snapshot(
                 connection, batch.account_id, batch.report_id, batch.base_state_seq,
             )
         except (CapabilityDeniedError, reports_dal.ReportNotFoundError, reports_dal.StateConflictError):
