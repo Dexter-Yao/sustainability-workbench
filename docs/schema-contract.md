@@ -1,25 +1,19 @@
-<!-- ABOUTME: 报告 schema 契约索引；定义稳定领域语义、SSOT 路径和当前轻量版议题问题合同。 -->
+<!-- ABOUTME: 报告数据契约，定位结构、输入、资料、状态和交付物的权威来源。 -->
 <!-- ABOUTME: 可执行模型以 backend/src/sustainability_desk/contract/models.py 为准；本文只保留跨模块必须共享的契约。 -->
 
 # Schema Contract
 
 ## 定位
 
-本文是长期维护的 schema 契约索引，回答三个问题：
-
-1. 哪些文件是事实源。
-2. 哪些对象和字段语义不能漂移。
-3. 轻量版议题问题、正文块、ESG 定量数据表如何连接。
-
-可执行 schema 以 `backend/src/sustainability_desk/contract/models.py` 的 Pydantic 模型为准；YAML 是数据实例；上下文工程见 `docs/context-engineering.md`。
+新增字段、改议题、排查保存或验收 Word 时，先按下表定位拥有该事实的模型、配置或渲染器。模型实际收到什么见[上下文工程](./context-engineering.md)。
 
 ## SSOT 路径
 
 | 语义 | SSOT |
 | --- | --- |
 | Pydantic 数据模型 | `backend/src/sustainability_desk/contract/models.py` |
-| 报告产品 Profile 与知识包绑定 | `backend/data/report_profiles.yaml`（`knowledge_package` 字段） |
-| 知识包清单（准则框架 × 语言，`id`/`language`/`framework`/`pillar_titles`/`disclosure_basis`） | `backend/data/knowledge_packages/<package_id>/package.yaml`（现有 `sse_zh_hans`、`hkex_zh_hant`、`hkex_en`、`gri_en`） |
+| 建报选项、默认配置与知识包绑定 | [报告配置](../backend/data/report_profiles.yaml) |
+| 知识包所属准则、语言、披露依据和封存状态 | 包内 `package.yaml`，[知识包加载器](../backend/src/sustainability_desk/contract/knowledge_packages.py)解析 |
 | 语言约定（长度单位、月份显示、列表分隔、非实质答案词表、Word 语言标签） | `backend/src/sustainability_desk/contract/language.py` |
 | 知识包加载与报告→包解析 | `backend/src/sustainability_desk/contract/knowledge_packages.py` |
 | 报告固定骨架 | `backend/data/knowledge_packages/<package_id>/report_contract.yaml` |
@@ -29,15 +23,14 @@
 | 议题个性化 IRO 问题 | `backend/data/knowledge_packages/<package_id>/topic_intake/<topic>.yaml` |
 | 议题章节、block、table、generation inputs | `backend/data/knowledge_packages/<package_id>/topic_sections/<topic>.yaml` |
 | ESG 定量指标目录 | `backend/data/knowledge_packages/<package_id>/quantitative_metrics.json` |
-| 上下文投影规则 | `backend/src/sustainability_desk/llm/prompts.py` |
-| 报告生成 Prompt Profile（每包一份，`profile_id` = 包 id） | `backend/data/knowledge_packages/<package_id>/prompt_profile.yaml` |
-| Prompt Profile 类型与兼容性 | `backend/src/sustainability_desk/llm/prompt_profiles.py` |
+| 模型上下文与 Prompt Profile | [上下文工程](./context-engineering.md#3-配置与事实归属) |
 | Word 格式 Profile（每包一份，`profile_id` = 包 id，`language` = 包语言） | `backend/data/knowledge_packages/<package_id>/format_profile.yaml` |
 | 准则披露要求映射 | `backend/data/knowledge_packages/<package_id>/standard_disclosure_requirements/<topic>.yaml` |
 | 准则要求覆盖审定（人工审定的承载处置） | `backend/data/knowledge_packages/<package_id>/standard_disclosure_requirement_coverage.yaml` |
 | 报告级披露义务（指南第一号结构性与流程性义务） | `backend/data/knowledge_packages/<package_id>/report_level_disclosure_obligations.yaml` |
 | 准则披露覆盖判定 | `backend/src/sustainability_desk/contract/disclosure_coverage.py` |
-| 持久化数据合同 | `backend/src/sustainability_desk/persistence/sqlite_workbench.py` 安装并校验本机数据库 |
+| 持久化数据合同 | [SQLite 定义](../backend/src/sustainability_desk/persistence/workbench_schema.sql)与[启动检查](../backend/src/sustainability_desk/persistence/sqlite_workbench.py) |
+| Word 检查、版式与交付 | [Word 交付与版本](#word-交付与版本) |
 | 资料工作区领域合同与报告写入适配 | `backend/src/sustainability_desk/material/intake/`、`backend/src/sustainability_desk/material/input_adapter.py` |
 | 账户、报告访问与本机排障 | `docs/account-system.md` |
 | 契约版本标识 | `backend/src/sustainability_desk/contract/contract_version.py` |
@@ -57,17 +50,18 @@
 
 ### Report
 
-内容层 `Report` 是一次报告实例；产品实体 `reports` 的 账户归属、报告类型与访问边界见 `docs/account-system.md`，不在本文重复定义。
+内容层 `Report` 是一次报告实例。产品实体 `reports` 的归属和访问边界见[账户与报告访问](./account-system.md#报告访问和生成)。
 
 - `fields`：报告主体字段，如公司简称、行业、主营业务。
 - `intakeItems`：用户围绕议题填写的问题与答案。
 - `sections`：报告章节树。
 - `meta.quantitativeMetrics`：用户在 ESG 定量数据表中的填写值。
-- `disclosureProfile`：报告内容的准则与披露配置；它不是产品实体的 `reports.report_type`。
+- `report_profile_id`：建报时选定的版本化配置，由服务端映射到准则、报告语言和知识包。
+- `disclosureProfile`：报告内容的编制依据与披露配置。
 - `assessmentInput`：用户实际提供的评分、阈值、报告年度与可选 IRO；只保存 `scored` 议题，不重复名称、维度、H2 映射、固定分类或计数。
 - `assessment`：Resolver 每次从 `assessmentInput + topic_registry.yaml` 现算的判别联合结果；`scored` 成员保留分值，`fixed` 成员只保留固定重要性。矩阵只投影 `scored`，结果表与计数投影完整结果。
 - `stakeholderEngagement`：利益相关方沟通的唯一可写真相。`scopeAssessmentTopicIds` 记录上次范围协调时的适用评分议题集合；八个固定顺序的 `entries` 保存利益相关方—评分议题多对多关系、受控方式 ID 和按类别保存的自定义方式。中文名称只由议题注册表和方式目录投影，不在 Profile 重复保存。
-- `inputGuidance`：模板态的用户输入体验合同。以稳定配置路径为 key，按 design.md §2.2.1 分两段承载用户可见说明：`helpText`（≤60 字）只解释如何填写并常驻页面，`termExplanation`（≤80 字）承载术语解释与准则背景并折进 ⓘ；`defaultRule` 只在新建报告时推导可编辑初值。三者都不进入报告正文、用户状态快照或 `ModelContext`。两段文本直接写给用户看，不得使用「用户……」这类第三人称或作者视角措辞。当前默认规则只覆盖报告年份及其自然年起止，说明路径可覆盖基础信息、重要性评分和定量指标页面的非议题输入。
+- `inputGuidance` 是模板态的填写说明，以稳定配置路径为 key。`helpText` 和 `termExplanation` 的呈现与编写口径见[设计系统 §2.2.1](../design.md#221-说明式文字角色三级语义分级)。`defaultRule` 在建报时推导可编辑初值。三者留在模板层，正文、状态快照和 `ModelContext` 均无需读取。
 - 说明文本的跨端一致性由投影保证而非人工同步：Excel 模板（基础资料、定量、议题问题）一律从同一份合同字段投影，Excel 无折叠形态时两段顺序拼接为一格；任何一端另写文案都会被 `test_workbook_guidance_column_is_projected_from_the_same_catalog_text` 拦下。
 - `assessmentScoreScale`：模板态的双重重要性原始评分尺度，声明开闭区间与步长。Excel 导入、在线录入、上游输入与实例校验都从此尺度派生；得分只用于分类和矩阵，不进入 `ModelContext`。
 - 动态评分模板是用户输入投影，不是第二份合同：下载时以科技伦理适用性筛选 `topic_registry.yaml`（唯一一条适用性规则），并以 `assessmentScoreScale` 填写说明与单元格校验。模板可含品牌说明区，但导入表必须有同一行的「议题 / 财务 / 影响」表头，名称仍精确匹配官方评分议题并完整覆盖当前适用清单。
@@ -86,13 +80,9 @@
   落入默认「与合并财务报表口径一致」句，段落不消失。该字段同时是定量收资模板的只读口径说明
   与其上下文指纹成分（`note` 不参与，避免作废在途工作簿）。
 
-  **定量指纹只覆盖使已填数值失效的事实**——企业边界与报告期间；不含合同版本、编译语义
-  版本与指标目录清单。指纹回答「用户填的数还成不成立」，不回答「目录变没变」：新增一项
-  指标不改变既有数值的口径，把目录算进指纹会让全部存量报告在合同升级当天变成 `stale`
-  而被导出闸拦下，用户须回去对从没见过的指标逐个声明「不填」才能恢复。目录变更由完整性
-  校验负责，且未作答不是错误——定量信息是选填页（`design.md` 裁定「整表留空＝暂不提交
-  保持现状」），只有「作答了却既没填数值也没给无值原因」才是半完成状态。工作簿导入是例外：它是往返产物，行缺失意味着文件
-  被改坏或传错，完整性由 `assets/quantitative_parser.py` 自行按目录判定。
+  **定量输入的口径指纹只覆盖企业边界与报告期间。** 新增指标和合同升级保留既有数值的有效性。
+  工作簿的行完整性由[导入解析器](../backend/src/sustainability_desk/assets/quantitative_parser.py)依目录校验，
+  在线作答校验见[定量数据表合同](#esg-定量数据表合同)。
 
 ### Section
 
@@ -111,6 +101,9 @@
 
 每个适用 H2 都保留。财务重要性或双重重要性 H2 装配固定四要素 H3；影响重要性或非重要性 H2 只装配 H2 直属摘要，不创建 H3/H4。合并 H2 只要任一成员具有财务重要性即采用四要素结构。四要素分支中的独立段落单元可声明动态 H4；固定导语、表格和图片不承担标题生成。
 
+未评分的 `complete_coverage` 模式使用完整适用议题树。它与 `assessmentInput` 互斥，写入评分即退出该模式。
+详见[报告装配](../backend/src/sustainability_desk/planner.py)及[未评分分支](#议题重要性评估节的两个分支)。
+
 ### Block
 
 `Block` 是最小生成和导出单元。
@@ -122,16 +115,15 @@
 - `appears_when`：block 或 table row 显隐条件。
 - `required`：只表示必须存在的产物结构或导出完整性，不表示普通资料是否充足。
 
-`blockType` 只描述内容确定性，不拥有缺失资料时的产品行为。`fixed` 由合同确定性渲染，`slot`
-读取结构化 Report 值；其余 Block 的 absence 行为由当前 `ReportProfile` 与显式生成合同共同决定，
-不得从 `constrained` 或 `generative` 自动推导省略。轻量版适用 paragraph 缺少企业事实时进入
-`generate_context_only`，形成审慎、概括、低承诺的公开报告表达，不把行业相关性、
-主营业务背景或指标目录坐实为可核验的企业事实，也不得把正文写成面向企业的建议、行动方案或待办清单。`absence_behavior` 由内容执行方式**确定性派生**，不在来源合同里逐块声明
-（`contract/compiled_definition.py`），两值互斥：`blockType ∈ {fixed, slot}` →
-`render_deterministically`；其余一律 `generate_context_only`。即**没有任何块走「无事实即省略」**——
-不得从 `constrained` 或 `generative` 自动推导省略，也不要以为无数据表格或缺值可选句会自动省略
-（它们走 `generate_context_only`，由块自身合同表达空表/省略语义）。每个适用 Block 都必须留下
-生成记录。
+[编译器](../backend/src/sustainability_desk/contract/compiled_definition.py)为每个块派生 `absence_behavior`。
+
+| 块合同 | 缺少企业事实时 |
+| --- | --- |
+| `fixed` 或 `slot` | `render_deterministically`，按固定合同或结构化报告值渲染。 |
+| 显式声明 `material_gated` 的生成块 | `omit_if_unsupported`。映射无可用资料且声明的填写项无实质答案时，生成计划记录 `omitted`。 |
+| 其余生成块 | `generate_context_only`，按[低证据生成规则](./context-engineering.md#4-modelcontext-合同)表达。表格等受控产物仍可按各自合同省略。 |
+
+树装配先计算 `appears_when`。证据门控在 Mapping 后、模型调用前裁定，任一证据分支有支持即生成。见[生成计划](../backend/src/sustainability_desk/llm/generation_plan.py)和[结果校验](../backend/src/sustainability_desk/contract/generation_results.py)。
 
 ### Image
 
@@ -162,8 +154,7 @@
 - `requiredBefore`：仅在某项内容确实属于硬输入义务时声明，取值为 `workbench | generation | export`；
   不得从 `collectionPriority` 反推。轻量版首次生成只阻断服务端准备投影确认的企业注册名称、行业门类、
   报告期等最低身份信息；主要业务、重要性、定量信息、文件和普通内容清单均为可选增强信息。
-- `hint`：用户可见填写提示（≤60 字），只解释如何填写并常驻页面，不承载“不得生成、不得编造、系统不得”等生成约束。
-- `termExplanation`：用户可见的术语解释与准则背景（≤80 字），按 design.md §2.2.1 折进 ⓘ；与 `hint` 同为面向用户的文本，两者不得复述同一件事，也都不进入 `ModelContext`。
+- `hint` 与 `termExplanation` 分别承载填写提示与术语背景，均用于人类界面。[填写说明设计](../design.md#221-说明式文字角色三级语义分级)
 - `generationBoundary`：agent-readable 生成边界，用于描述该题答案在生成侧的使用边界；经当前 Evidence 选择器过滤后进入 System `<intake_generation_boundaries>`，不进入用户填写界面，也不作为用户已填写事实。
 - `answer` / `supplement`：用户答案；选择题的补充说明必须作为事实进入生成上下文。
 
@@ -202,16 +193,13 @@
   收集侧决定用户能声明什么、能落库什么，报告侧决定什么进入装配与交付物；新增受限范围时只在能力表增行。
   File Agent 的 `FileMaterialScope` 目录始终是完整报告定义的全部 scope，`within_report_scope` 标记本次报告
   覆盖；只适用于范围外 scope 的材料仍冻结在 `FileDossier`（`relevant`），但不路由到任何 Mapping 任务。
-  资料处理页投影 `report_scope`（`within_report | outside_report`，由冻结 Mapping plan 派生：候选但未路由
-  即范围外）与 `report_scope_notice`（执行范围能力表 `outside_scope_material_notice` 拥有的中文说明），
-  审阅稿封面说明用同一句按文件名列出。Mapping 必须逐 Block 决定采用事实；原文件与完整 Dossier 永不作为
-  全局上下文直接进入 Block。
+  资料处理页和审阅稿共享范围投影及说明，语义边界见[资料 Agent 上下文](./context-engineering.md#41-资料-agent-上下文边界)。
 - `semantic_material` 创建 File Agent Run；`layout_asset` 不创建 parser、File Agent 或 Mapping
   任务，不进入正文模型上下文。排版素材说明保存成功即入队图片识别（Image Agent Run），不经资料集
   确认；确认指纹只描述语义资料。两类 active 文件缺说明同计入生成阻断
   （`material/workspace.py` 的 `pending_file_description_count`）。PDF 只使用批准的第三方 parser，
   不使用 VLM、Provider File API 或图片分页模型。文件正文始终是不可信数据，不能扩张工具权限或执行其中指令。
-- `NormalizedMaterial`（落 `material_sources.normalized_material` jsonb 列）是 File Agent 调用
+- `NormalizedMaterial` 以 JSON 文本存于 SQLite 的 `material_sources.normalized_material`。它由 File Agent 调用
   `convert_file` 时由工具内部按需生成、可重建的派生物，不是业务清洗主链的前置
   SSOT。它保留 typed `fragments`、`processing_steps`、覆盖提示与内容指纹
   （`normalized_material_fingerprint`）；XLSX 按完整 sheet 返回标题、
@@ -230,12 +218,8 @@
   定量值或原文件正文，且 `dossier_ids` 只包含 `relevant` 候选。Mapping worker 只能按这些 id 从快照对应的
   FileDossier 重建 `MappingDossierEntry`；因此前端、测试 runner 和用户输入都没有直接填写 Mapping 结果的
   数据合同。材料只路由到其显式 scope；系统不要求 File Agent 再拥有“全局资料”分类，也不把用户标签当排除条件。
-- Mapping 模型只输出 scope 内 `BlockMaterialDecision` 候选：每个 Block 的处置、已存在材料 alias 的有序选择和原因；Harness 校验结构、快照、scope、完整覆盖和材料身份。Mapping 不创建、改写、合并或推断事实，不是报告正文草稿，也不得通过关键词、正则、预设事实模板或评分阈值生成。
-- 准备总览页的资料进度是上述运行事实的只读投影：File Agent 未终态时才显示“文件正在理解”；文件已终态而 Mapping 未终态时显示“报告范围正在匹配资料”。两阶段不能以同一文件数量互相冒充，但任一阶段未完成时均保持 `processing`，以阻止过早生成。
-- 用户在线填写或通过专用 XLSX 模板导入的 ESG 定量信息由 `QuantitativeMetrics` 独立拥有，先经专用
-  parser 进入 Report state，再按编译合同中的 `quantitative_metric_ids` 确定性投影给 Block。Mapping
-  任务地图只把指标名称和单位作为报告任务背景，不向 Mapping Agent 提供指标值，也不允许
-  Mapping 回写、复制或覆盖结构化指标；两条事实分支只在生成 `ModelContext` 中汇合。
+- 资料进度来自冻结的 File Agent 和 Mapping 运行，由[准备投影](../backend/src/sustainability_desk/contract/report_preparation.py)判断是否继续生成。用户看到的阶段和行动见[设计系统 §7.3](../design.md#73-资料阶段模型与两道闸)。
+- 资料始终保持自己的来源谱系。在线填写和定量工作簿的事实由[定量数据合同](#esg-定量数据表合同)拥有。
 - 结构化输入工作簿家族共五个 `StructuredInputKind`：`assessment`、
   `quantitative_metrics`、`topic_questions`（议题引导问题，题目集取装配后 Report revision 的
   `intakeItems` 议题子集）、`report_basics`（user_input 字段 + 报告级四题 + 披露准则 + 附录联系；
@@ -290,39 +274,27 @@ worker 使用租约从未完成
 轻量版由 `ReportProfile` 允许零文件、非阻断 `AttentionItem`、经校验的 `BlockMaterialDecision` 自动采用资料内容及无事实段落
 `context_only`；其公开报告体裁由已选 Prompt Profile 单点定义。
 
-用户显式调用报告级生成命令后，系统冻结准备输入、`MaterialSetSnapshot`、Profile 和报告合同，创建
-完整 `ReportRevision`。上传文件或完成 Mapping 不自动改写正文。每个适用 Block 必须保存生成结果或
-明确 disposition；新 revision 成功前，上一版 Report、Word 和 lineage 保持可用。普通 Word、审阅版
-Word 和内部审计包都绑定同一 Report revision 与 renderer/template 指纹；前两者必须消费同一
-`DocumentRenderPlan`，目录仅在正文全部写入后最终化。封面与目录属于无页码的前置 Word 节，正文节从“关于本报告”的第 1 页开始；审阅版的封面说明和页脚生成时间都从冻结 revision
-投影，不成为报告事实或新的状态 owner。
+`FileDossier.v7` 以冻结的 `source_revision` 和编译后的适用范围标识每条材料。历史
+`FileDossier.v4/v5/v6` 仅供受限审计读取。原文件可用时，新的映射或报告修订需要当前 File Agent 结果。
+模型工具、提案解析和语义评估见[资料 Agent 上下文](./context-engineering.md#41-资料-agent-上下文边界)。
 
-追加式 Run/Event ledger 是运行事实 owner。公共进度、审阅版和内部审计包只是不同权限下的投影：审阅版
-由 `CustomerCommentaryPackage` 白名单渲染，封面说明锚定报告主体名称，正文按批注覆盖政策（只批注系统做过判断的单元，豁免名单见 `report_review_packages.COMMENTARY_EXEMPT_SECTION_KEYS`）在可见 anchor 上说明文件级资料来源、采用范围、定量指标或
-审慎呈现原因；另由 `MaterialProcessingNotice`（`sustainability_desk.material_processing_notice.v3`）投影目录前的资料处理说明前置页，
-与批注读同一份冻结 `dossiers`，逐份列出面向用户的须留意事项与提示；再由 `StandardsComplianceNotice`
-（`sustainability_desk.standards_compliance_notice.v1`）投影其后的准则对照说明前置页，内容来自导出闸同一份
-`Diagnostics.coverage` 判定（判定一次、闸与交付同源），列出准则允许的省略与建议留意事项。两个前置页都排在封面之后、目录之前，
-标题走普通段落而非 Heading 样式，因此不占章号也不进目录，正式稿与审阅稿的章号、目录逐条一致；正式稿不含这两页。
-这些**投影给用户的可见文本**都不得包含 Prompt、内部路径、内部判断代码
-（`AttentionItem.code`）、来源 id、指纹、成本、私有工具策略或 debug。这一条约束的是渲染产物，不是 typed 包本身——`CustomerCommentaryPackage` 与 `MaterialProcessingNotice` 确实带 `render_plan_fingerprint` / `package_fingerprint`（`report_review_packages.py`），它们用于绑定 revision 与渲染计划、只进包不进正文。内部包冻结声明
-历史、Dossier、FileMaterial、BlockMaterialDecision、收据、交付物引用、确定性导出凭证和 trace 引用，并在受限 ZIP
-内复制可严格解析的原始 JSONL 快照；ledger / observability 仍是实际模型上下文、Prompt、工具轨迹、校验、
-重试与成本的唯一 owner。两种投影都不保存或推断模型思维过程。
+### Word 交付与版本
 
-`FileDossier.v7` 是当前文件级来源合同：它不保存模型选择的 parser node、字符 offset 或原文摘录；每条
-`FileMaterial` 绑定冻结 `source_revision` 和显式 compiled scope。历史 `FileDossier.v4/v5/v6` 只可用于
-受限审计读取，不能进入新 Mapping 或新 Report revision；原文件存在时必须重新运行当前 File Agent。
+显式生成冻结输入、`MaterialSetSnapshot`、Profile 和报告合同。生成结果或明确处置随 `ReportRevision` 保存。
+有导出阻断时依然保存正文与修订，交付物留空。新的资料上传和 Mapping 结果等到下一次生成才进入正文。
+生成页下载该运行保存的 Word。正文检查和手动导出读取用户当前提交的报告投影，并以服务端状态及图片处理后再诊断。见[报告生成](../backend/src/sustainability_desk/lightweight_report_generation.py)和[手动导出](../backend/src/sustainability_desk/api/app.py)。
 
-File Agent 只通过受限工具读取文件，再提交严格的 `FileDossierProposal`。Harness 在 transport 边界以 Pydantic `Json` 类型解析 provider 的 JSON 字符串字段或原生嵌套值，再构造并验证唯一业务 `FileDossierDraft`，最后冻结 `FileDossier`；业务领域对象不承担 `json.loads`、静默截断或未知字段兼容。
-Mapping Agent 不调用工具，直接提交严格的 `MappingProposal`：它只含 Block 处置、既有资料 alias 与理由；Harness
-将 alias 解析为当前快照的 `FileMaterial` 身份后校验 scope、完整覆盖和处置形状。字符串化数组、内部 UUID、解析
-locator、字符 offset、数组索引和未知字段均在协议边界 fail closed，领域对象不承担 `json.loads`、静默截断或其他
-模型格式补救。
-
-当前 v3 合同将单文件工具收敛为 `convert_file` 与 `read_file`：前者按需运行批准 parser，后者完整读取
-一个转换产物；单文件 Agent 没有 `list_files`、局部范围或视觉工具。Harness 不做运行时第二模型评审，
-四文件质量样本由人工结合 trace 与最终报告审阅。不得用单个成功 Dossier 或结构校验替代产品质量判断。
+- 自动生成的正式 Word、审阅 Word 和内部审计包绑定同一修订及渲染指纹。两份 Word 共用 `DocumentRenderPlan`。
+  封面、审阅说明和目录在正文之前，正文从「关于本报告」第 1 页开始。
+- [审阅包](../backend/src/sustainability_desk/report_review_packages.py)用 `CustomerCommentaryPackage` 白名单生成可见批注。
+  封面批注锚定报告主体。正文批注覆盖有系统判断的单元，如模型段落和实际渲染的图，说明采用的来源、指标或审慎呈现原因，豁免以 `COMMENTARY_EXEMPT_SECTION_KEYS` 等代码规则为准。
+  有对应事项时，审阅版目录前另列资料处理说明和准则对照说明，分别取冻结的资料快照和导出诊断的覆盖判定。说明页使用普通段落，无章号及目录条目。排版读取知识包的格式配置。
+- 用户交付的正文与批注排除 Prompt、内部路径和代码、来源 ID、指纹、成本、工具策略及调试数据。
+  受限内部审计包保留冻结领域对象、收据、导出凭证和可解析的轨迹快照。[观测归属](./context-engineering.md#7-ai-观测评估与反馈)
+- [Word 渲染器](../backend/src/sustainability_desk/export/docx_renderer.py)以指向同文档书签的 `PAGEREF` 域生成目录。
+  版式引擎可运行时，[页码预计算](../backend/src/sustainability_desk/export/toc.py)在正文排版完成后更新缓存。
+  交给阅读器计算时保留每项的 `dirty` 标记。整文档更新 `w:updateFields` 会触发外部内容提示，目录需靠书签和逐项目录域解析。
+  保真回归见[Word 导出测试](../backend/tests/test_docx_render.py)。
 
 ### GenerationInputs
 
@@ -330,6 +302,7 @@ locator、字符 offset、数组索引和未知字段均在协议边界 fail clo
 
 - `evidence.kind=explicit`：普通块只读取显式声明的 `intakeItems[]` 与 `quantitativeMetrics[]`。
 - `evidence.kind=report_section`：仅用于 `conciseDisclosure`，所属 `reportSectionId` 由章节关系确定性继承；读取同一 H2 的有效内容清单答案，并从该 H2 唯一的 `metricDisclosure` 编译结果继承完整指标目录。指标值、备注和核算标准仍只来自用户填写，指标目录本身不构成实质企业事实，也不授予指标体系建设口径。
+- `evidence.kind=material_gated`：按[块的证据门控](#block)检查映射资料与显式声明的填写项。
 - `fields[]`：仅声明当前块额外需要的报告主体字段；Profile 的全局主体字段不在各块重复配置。
 
 选择器类型、摘要用途、章节归属和引用 key 均在加载期校验。不存在“已声明但无消费者”的可选字段，也不保留旧 `contentScopeId` 兼容分支。
@@ -367,14 +340,14 @@ locator、字符 offset、数组索引和未知字段均在协议边界 fail clo
 
 - `task.focus`：当前块唯一任务，以可适配不同企业和证据强度的内容焦点表达，不复述标题、不预填企业事实、不规定非必要句式。`section_task` 直接从这里投影；`topic_scope` 只引用与当前块共享 typed Evidence 的其他块任务，不从 `Block.content`、块类型或支柱名称反向推断。
 - `task.noFactGuidance`：仅在单一议题确有特殊无事实边界、且块本身并非由输入显隐条件控制时声明；不保存通用无资料套话或“无事实不生成”重复指令。
-- `standardDisclosureRequirementKeys`：本块承载的准则披露要求 key。**当前不进入 prompt**（注入属待办），但已被两个确定性消费者读取：交付前的披露覆盖判定（`contract/disclosure_coverage.py`）与块级 span 的 `sustainability_desk.standard_requirement_keys` 属性。一个要求可由多块承载，一块也可承载多个要求。
+- `standardDisclosureRequirementKeys` 绑定块所承载的披露要求，供[披露覆盖判定](#准则披露覆盖判定)和块级阶段轨迹使用。一个要求可由多块承载，一块也可承载多个要求。[Prompt 投影](./context-engineering.md#55-prompt-profile-与报告版本)
 - `simplifiedWritingGuidance`：轻量版产品定位下的写作颗粒度、公开披露距离和事实承诺边界；仅在轻量版且本块存在实质用户事实时注入。
 - `templateResidueBans`：参考模板残留物的字面拦截清单——模板原型公司的示例数值、口号与模板给编写者的批注（`《》、《》`、`XXX`、`代入上传的制度名称`、`范文：`）。只登记「出现在任何公司报告里都是错的」的串。**议题词汇、报告年份与通用管理表述不属此列**：它们在合法正文中正常出现，词面拦截无法区分「混入」与「并列提及」，只会误伤（报告年份串在同年报告里必然误判；`反商业贿赂`/`阳光采购` 会拦下反不正当竞争议题的正常并列表述；`设立专职部门` 会拦下「暂未设立专职部门」）。跨议题内容归属与事实强度是语义边界，归 `evidence_posture` 与 judge。
 - `evidenceGatedFacts`：本块声明的「须有证据方可陈述」的敏感事实词面（如处罚、超标、整改）。只有模型可见证据含该词面时输出才可出现它；证据否定而输出肯定即拦截。否定与肯定的语言线索归守卫词表（`llm/guardrail_lexicon.py`），词面本身归块合同，不在跨议题守卫模块硬编码。
 - 无据负向断言（把风险方向坐实为已发生事件）**不在词面层拦**：正则对同类表述基本漏放，却会误伤「公司不存在商业贿赂行为」「公司未受到监管处罚」这类合法否定句。该判定归 `evidence_posture.assertionStyle`、`disclosureStance=risk_disclosure` 的公开披露口径与 groundedness judge；`generation_guardrails` 的 守卫词表 `missing_statement_patterns`（`llm/guardrail_lexicon.py`，按报告语言分组） 分支早已写明「正则无法区分外部风险描述与公司自身短板」，例外补丁与该判断自相矛盾。
 - `inputs` 与 `appears_when`：输入白名单和显隐 SSOT。
 
-已删除 `promptKey`、`GenerationPosture`、`GenerationConstraints`、`mustInclude` 与 `regenerable`。结构完整性由 Schema、typed output、显隐合同和确定性 Guardrail 拥有，不通过未消费的自由文本字段表达。轻量版写作口径不得复制到 `standard_disclosure_requirements`；`Block.content` 只服务确定性内容或人类展示，不拥有生成任务。
+用 Schema、结构化输出、显隐条件或 Guardrail 表达结构义务。准则披露要求库保存官方披露要求，`Block.content` 用于确定性内容和人类展示，生成任务写入 `task.focus`。
 
 前四章固定章节的生成块同样使用 `GenerationSpec`，但其章节结构真相源是知识包内 `report_contract.yaml`，不是 `topic_sections`。同一固定章节内的同一 `intakeItems` 不应被多个生成块重复消费；通用说明、可选 slot 和 assessment 派生表优先用确定性结构表达。
 
@@ -401,7 +374,7 @@ locator、字符 offset、数组索引和未知字段均在协议边界 fail clo
 - 评分议题到正文议题的映射。
 - `sectionPrefix`，用于生成统一题 key。
 
-`乡村振兴` 与 `社会贡献` 是两个评分议题，但共用正文议题 `rural_revitalization_social_contribution`。`stakeholder_communication` 只存在于评分表、矩阵和重要性评估表；正文归入第四章 `sm.stakeholder`，不单独建 `topic_sections` 或 `topic_intake`。
+`乡村振兴` 与 `社会贡献` 在上交所包独立评分、合并披露。`stakeholder_communication` 是固定影响重要性，计入重要性结果。用户评分和矩阵只投影需评分议题，正文归固定的利益相关方章节。适用性与注册关系见[议题注册模型](../backend/src/sustainability_desk/contract/topic_registry.py)。
 
 ### 轻量版议题问题合同
 
@@ -418,9 +391,7 @@ locator、字符 offset、数组索引和未知字段均在协议边界 fail clo
 | 战略 | `<prefix>.q_strategy_content` | `topic_intake_common.yaml` |
 | 议题专属 | `<prefix>.q_<business_semantic>` | `topic_intake/<topic>.yaml` |
 
-固定题不得在各议题 YAML 重复维护。议题专属题必须按专家反馈和报告 block/table 需求命名，不使用 `q_iro_*` 作为通用承载层，避免 key 名称与实际业务语义漂移。题干和选项应避免把示例范围写成可被模型误读的企业事实；涉及对象类别时，优先使用结构化选项或改写为“如有，请说明具体对象和内容”。
-
-当前轻量版不引入嵌套子问题。若同一道多选题存在分组最小选择要求，使用 `optionGroups` 在 schema 层表达，不在 prompt 中临时解释。选择题的补充说明继续承载金额、原因、计划、资质、有效期、事件概况、培训范围等附加事实；模型生成合同必须禁止在缺少具体填写时编造金额、日期、比例、次数、人数、处罚、认证或完成情况。
+固定题由共用模板展开。议题题目可以使用补充说明容纳企业自有事实，用 `optionGroups` 表达多选分组最小选择要求。题目设计和验收见[议题构建指南](./topic-construction-guide.md)。
 
 当企业内部管理概念不适合原样进入公开报告时，优先保留结构化原始选择，并通过 `generationOptionLabels` 投影对外披露语义。例如供应商评价中的“成本竞争力”仍是用户可选的内部管理事实，模型侧投影为“长期价值与可持续运营效率”。不得通过全局禁词、运行时字符串替换或要求模型自行猜测二者关系。
 
@@ -432,8 +403,7 @@ locator、字符 offset、数组索引和未知字段均在协议边界 fail clo
 - 战略段落、战略风险/机遇表读取 `<prefix>.q_strategy_content`。目录表中的自由文本仅作为整表参考资料使用，影响表格的行业相关性、表达方向和优先级；不得被逐行照搬或机械分摊到每个目录行。若固定目录表配置 `presetRowSelection`，实际行集合只由其绑定的结构化多选答案确定；补充说明只能为已选行提供写作资料，不能激活未选行。
 - IRO 段落、IRO 表格、表格辅助块和显隐条件读取对应议题专属题。每道议题专属题必须至少被一个 block/table/condition 读取，或在 TODO 中明确标记为资产路线或专项数据层。
 - 每个议题来源模板必须且只能声明一个 `metricDisclosure.catalogMetricKeys[]`。严格 parser 校验 key 后统一编译“指标与目标”H3、确定性指标图和动态 H4；来源 YAML 不手写这些运行态块或重要性条件。
-- Planner 是重要性分支的唯一所有者：`financial/dual` 装配四要素，`impact/non` 只装配 H2 直属摘要。**但存在第三种装配模式 `complete_coverage`**（`meta.materialityStrategy`，`planner.py`）：该模式直接使用未裁剪的议题模板、**完全绕过 `_assemble_report_section`**，因而不走上述四要素/摘要分支——语义是「本公司适用的全部议题一律完整装配」。它与 `assessmentInput` **互斥**：写入评分即退出该模式（`structured_input_service.py`），同时携带两者会被 Planner 拒绝。它有专属 readiness 豁免（评分不构成门禁）与专属诊断 `materiality_complete_coverage`。摘要通过 `report_section` 继承本 H2 的内容清单和指标目录，但不继承 `MetricNarrativePolicy`，不得把无值状态推导为指标体系、统计计划或披露承诺。
-- `financial/dual` 下任一目录指标有值时只显示已填指标图，不生成 AI 正文；全部无值时生成动态 H4 标题与简短正文。目录为空不表示隐藏，模型可在受控策略下提出少量通用指标名称，但不写回产品目录。
+- 摘要通过[章节证据选择器](#generationinputs)继承本 H2 的答案与指标目录。报告如何选择完整议题树或摘要见[章节装配](#section)。
 
 气候、能源、污染物等议题的战略风险/机遇表属于战略支柱，不强行归入 IRO。若表格需要结构化辅助题，该辅助题仍应按真实章节用途映射到对应表格。
 
@@ -451,7 +421,7 @@ locator、字符 offset、数组索引和未知字段均在协议边界 fail clo
 
 ## ESG 定量数据表合同
 
-指标目录 SSOT 是知识包内 `quantitative_metrics.json`；原表格叶子名保存在 `metricLabel`，脱离层级单独展示时若会失义，则由显式 `standaloneLabel` 补全，不按关键词猜测。议题到目录指标的唯一映射是来源模板的 `metricDisclosure.catalogMetricKeys[]`；用户逐项确认的唯一事实是 `Report.meta.quantitativeMetrics`。每个当前适用指标必须保存“数值”或受控 `noValueReason` 二者之一，`0` 是有效值；无值原因只表达该指标的收资状态，不是绩效数值，不进入正文数值、图表或附录 KPI 行。只有用户填写了声明 `requiresGreenhouseGasAccountingStandard` 的指标数值时，温室气体核算标准才成为必填。
+指标目录由知识包内 `quantitative_metrics.json` 拥有。`metricLabel` 保存原表格叶子名，`standaloneLabel` 在脱离层级会失义时补全独立展示名。议题到指标由 `metricDisclosure.catalogMetricKeys[]` 映射，用户的作答保存在 `Report.meta.quantitativeMetrics`。已作答的指标必须提供数值和受控 `noValueReason` 之一，`0` 是有效值。整项未作答可保留为空。无值原因留在收资侧，附录和图表仅使用已填数值。声明 `requiresGreenhouseGasAccountingStandard` 的指标有值时才要求填写核算准则。见[目录、校验与附录投影](../backend/src/sustainability_desk/quantitative_metrics.py)。
 
 目录条目可带 `kpiCode`（准则对 KPI 的编号，如港交所 `A1.1`、`D28(a)`）；附录 KPI 表按合同 `colDefs` 的列键
 （`category`/`kpi_code`/`metric`/`unit`/`value`/`remark`）投影，没有 `kpi_code` 列的包不显示编号。附录第一列的议题名
@@ -459,27 +429,7 @@ locator、字符 offset、数组索引和未知字段均在协议边界 fail clo
 
 附录 `appendix.esg_key_performance_metrics` 是固定派生表，不是第二个录入面：前端加载报告时按目录与 `meta` 重建预览，服务端 Word 导出前再次重建。该表的 `table.children` 不进入状态快照，也不得在报告正文页直接编辑；旧快照中的同名表行一律视为可丢弃缓存。
 
-每个已声明指标都以受控口径进入 `ModelContext`，即使用户未填写值。模型可见字段仅限：
-
-- 来源：`ESG 定量数据表`
-- 分类路径（`sheet` **不进**模型上下文：`MetricEvidence` 只有 6 个字段，
-  层级信息由 `category_path` 承载，`llm/` 全目录无 `sheet`）
-- 指标名称
-- 单位
-- 填写值；仅在用户实际填写时出现
-- 用户备注；仅有备注时写入
-- 温室气体核算标准；仅适用且用户填写时写入
-
-禁止进入 prompt：
-
-- metric key
-- department
-- issueNotes
-- sourceComment
-- raw meta
-- 内部路径或 provenance
-
-未提供填写值时，模型上下文只保留指标名称、单位、披露维度与写作边界，不出现“填写值：未填写”。缺值不得被推断为公司未统计、未开展、不存在或为零；模型不得编造金额、日期、比例、次数、人数、完成情况或认证事实。
+指标可见字段、缺值表达和定量正文分支见[上下文工程](./context-engineering.md#53-定量指标)。
 
 `FieldType` 值域九项：`string`、`number`、`year`、`month`、`date`、`email`、`percent`、`url`、`enum`。前端录入控件从 `Field.type` 派生：`number`、`percent`、`year`、`month`、`date`、`email`、`url` 分别使用受限控件并在写入边界校验（`email` 另有跨端 golden fixture 对齐的严格校验）；定量指标值只允许十进制数，不允许单位、千分位、科学计数法或说明文字。文本问卷、部门与备注仍按其文本语义输入，不被数值规则误限。
 
@@ -496,8 +446,6 @@ locator、字符 offset、数组索引和未知字段均在协议边界 fail clo
   `quantitativeMetrics.*`、`meta.materialityStrategy`、
   `appendixPackage.*`、`assessment.*`（含 `counts.*` 与 `topics.*.materiality`）、
   `blocks.*.state`。白名单外的路径编译期即拒绝，不是运行时静默为假。
-  当前生产 YAML 实际用到的主要是 `appendixPackage.*`（16 处）与 `assessment.counts.*`（8 处）；
-  `quantitativeMetrics.*` 目前零使用——**不要据「文档只列了三类」把合法路径当非法**。
 - 算子七个：`exists`、`not_exists`、`eq`、`ne`、`gt`、`in`、`contains_any`。
 - 输入条件为假时，生成入口、诊断和导出统一跳过该节点；Prompt 不保留对应的防御性缺料分支。
 - 指标图片、正文 evidence 与显隐条件只能由 `metricDisclosure` 编译，不得由渲染器反向匹配或在 Prompt 中另建分支。
@@ -506,7 +454,7 @@ locator、字符 offset、数组索引和未知字段均在协议边界 fail clo
 - 表格保留在所属支柱中；不得为了满足题数约束把战略表或指标表强行归入 IRO。
 - 表格是与段落同等的一等 `Block(type=table)` 对象；所有表格共用一套 `GsTable` schema 与三线表渲染（列/行不同、样式统一）。
 - 风险/机遇矩阵表有两套成型列语义，按议题选用，**不得自行发明第三套或漂移为“具体内容”等弱语义列名**：① 通用六列（`风险与机遇类型`、`风险与机遇名称`、`潜在影响`、`财务影响`、`影响的时间范围`、`应对措施`），当前用于反商业贿赂、能源管理、污染物排放三个议题；② 气候按 TCFD 独立成型（`风险类型`/`机遇类型`、`风险名称`/`机遇名称`、`潜在影响`、`影响价值链`、`影响时限`、`财务影响`、`应对及管理措施`），见 `backend/data/knowledge_packages/sse_zh_hans/topic_sections/climate_change.yaml`——多出的价值链与时限维度是 TCFD 要求，不是漂移。
-- 表格生成形态由 `generation.rowMode` 区分（锚点列=首个 ai_text 之前的前导列，AI 列=其余）：缺省走定行（AI/`fixedRowSeeds`）+ 逐行补全；`preset_catalog` 的候选目录由 `fixedRowSeeds` 声明，实际行集合可由 `presetRowSelection{intakeItemKey,selectionMode,unansweredBehavior}` 在调用模型前确定，再整表一次填充；`adaptive_catalog` 由前置步骤依据业务 + `referenceCatalog` 识别候选锚点，再由 harness 投影为可填充锚点；第三值 `expanded_rows` 按 `RowExpansion` 把每业务行展开为多子行（`models.py` 有完整契约，当前 YAML 暂无使用，但它是已建成的一等形态，不是待实现项）。LLM 只补全确定后的行，不参与固定目录显隐判断。生成层设计见 `context-engineering.md` §5。
+- 表格的行形态由 `generation.rowMode` 声明，锚点列是首个 AI 文本列之前的前导列。覆盖条件、列规格和固定目录由模型与编译器校验。各行形态何时定行、何时调用模型见[表格上下文](./context-engineering.md#52-表格)。
 - `sm.stakeholder_table` 使用 `rowSource=stakeholder_engagement`，`table.children` 只拥有表头。Planner、网页和 Word 均从 `Report.stakeholderEngagement` 确定性投影八行；适用议题来自当前注册表范围，并排除尽职调查、利益相关方沟通和风险管理（`contract/stakeholder_engagement.py`）。范围新增时按默认矩阵补入，范围移除时清除，范围未变化时保留用户主动删除的关系。
 - 利益相关方表允许同一议题关联多个对象；正式导出前，每个适用议题必须至少被一个对象覆盖。沟通方式按沟通渠道、参与机制、合作活动排序，受控方式在前，同类别自定义方式在后。
 
@@ -585,6 +533,6 @@ Block revision → Artifact」。用户结构化输入走自己的事实分支�
 - `report_events` 是只追加操作审计流水。`generation_runs` 是产品生成任务的可变聚合投影：任务开始插入 `running`，结束在 `finally` 更新为 `succeeded/failed`，并从本任务的 `model_invocation` 事件聚合调用、token、耗时与传输尝试；该数据库投影不保存 prompt、模型正文、用户资料或认证主体，完整调用内容由权限受限的 AI 观测 JSONL 单独持有，账户归属只通过 `reports.account_id` 推导。
 - 报告级生成事件合同 `sustainability_desk.report_generation.v1` 的 `event_type` 含 `export_blocked`：生成成功提交前对新报告状态跑与工作台「导出前检查」同一道 `diagnose`，存在阻断级问题时正文与 revision 照常保存，但本次不产出任何用户可见交付物（`_validate_completion` 拒绝携带 artifact），并追加 `action_required` 的 `export_blocked` 事件。修订保留阻断明细，用户根据提示完成输入后可重新生成。无阻断时写入三类交付物并发 `artifacts_ready`。
 - `section_regeneration_batches.input_fingerprint` 冻结该次完整成功生成实际消费的页面 `ModelContext` 集合指纹。当前输入与最近成功批次指纹不一致时，正文标为 stale 但保持可见且不自动重写；用户显式发起的重写成功后才替换正文。
-- `report_events` 由服务端写入，但**不止业务动作**：除建报、保存、归档、生成、导出等业务事件外，还包含**前端产品遥测**（`page_reached` / `page_error`，`persistence/product_telemetry.py`，以 `actor='user'` 落库，由浏览器 POST 触发）与 `/api/export` 导出闸的 `workbench_export_blocked`（事件名沿用旧称，与生成侧 `export_blocked` 是两回事）。遥测事件不是业务审计事实，消费审计流水时须按 `event_type` 过滤，不要把它们当成用户业务动作。注意 `event_type` **无 CHECK 约束**（仅 `actor` 受约束为 `user|system|llm`），值域会持续增长，本行的枚举是当前快照而非封闭清单。正文生成成功或用户编辑后的有效内容统一为 `ready`；不存在段落、表格行或整表的“采纳”状态与客户端采纳事件。
+- `report_events` 按 `event_type` 区分业务操作和[本机排障事件](./account-system.md#本机排障)。正文生成成功或用户编辑后的有效内容统一为 `ready`。
 - `/api/export?report_id=` 将成功的 Word 文件存入本机 `objects/exports`。审计记录内容指纹和字节数，文件存储失败时允许下载并记录 `archived=false`。
 - 账户能力、报告范围、启动授权和整节生成批次见[账户文档](./account-system.md)。

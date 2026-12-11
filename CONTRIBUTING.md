@@ -1,32 +1,12 @@
 # Contributing
 
-This is a personal project with one maintainer. Being straight with you about what is useful:
+**Report bugs with the bundled [synthetic sample data](./README.md#try-the-sample-data).** Include the steps, the knowledge package, and the model used if generation is involved. Send security reports through [the private reporting channel](./SECURITY.md#reporting-a-vulnerability).
 
-**Bug reports are welcome** — especially ones with reproduction steps against the bundled
-synthetic corpus, since that is the only company data I can debug against. Include the
-knowledge package (`sse_zh_hans`, `hkex_zh_hant`, `hkex_en`) and, if generation is involved,
-what you configured as the model.
-
-**Questions about adapting it to another exchange or language are welcome.** That path runs
-through knowledge packages rather than through the generation pipeline; see
-[docs/architecture.md](./docs/architecture.md).
-
-**Large feature pull requests are likely to sit unmerged.** Not out of disinterest — the
-codebase carries invariants that are not obvious from the diff (scope projection has two
-separate meanings, the export gate must stay deterministic, model-visible context has a hard
-boundary). Open an issue describing the change before writing it, and I will tell you honestly
-whether I will merge it.
+**Open an issue before writing a large feature.** For adapting the workbench to an exchange or language, start with [knowledge packages](./docs/architecture.md#knowledge-packages) and the [topic construction guide](./docs/topic-construction-guide.md). Read the [project rules](./AGENTS.md) for the code and document ownership boundaries.
 
 ## Before you submit
 
-```bash
-make verify         # backend pytest + frontend test/lint/build
-```
-
-There is no lint step: the repository pins no linter version and carries no lint config, so there
-is no standard to be clean against yet.
-
-`make install-hooks` wires `make verify` into pre-push.
-
-Read [CLAUDE.md](./CLAUDE.md) for the rules the code is held to. It is written for AI coding
-agents but is the most direct statement of the project's constraints for humans too.
+- Run `make verify` from the repository root. The [Makefile](./Makefile) runs backend pytest and frontend unit tests, lint and build.
+- For backend-only checks, run `uv run --project backend pytest -q backend/tests`. Persistence tests use isolated SQLite databases. See the [project verification rules](./AGENTS.md#验证) for Ruff and synthetic report acceptance.
+- Run `make install-hooks` after cloning to install the [pre-push check](./AGENTS.md#推送前验证).
+- Use the [frontend verification guide](./frontend/README.md) for launcher and browser coverage, and the [Codex report panel guide](./plugins/codex/report-editor/README.md#合成验收) for plugin coverage.

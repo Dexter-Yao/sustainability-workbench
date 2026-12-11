@@ -6,9 +6,7 @@
 `ParserArtifact` / `UserAssertionRevision`）、已被删除的测试文件与已改名的标识符。
 这类错误**只能靠人读一遍才发现**，于是同一份文档被反复调查、反复发现新问题。
 
-本测试把其中可机器判定的一层固化下来：文档里以反引号标注的**文件路径**与**代码标识符**
-必须真的存在。语义层（自相矛盾、行为断言与实现不符、枚举数目）机器判不了，仍靠人工核对——
-本测试不声称覆盖那一层。
+检查相对 Markdown 链接、本地文件路径和代码标识符。行为断言是否符合实现仍需人工核对。
 
 **允许清单只许收缩**：新增豁免意味着文档又写了一个代码里没有的名字，必须在此显式说明理由。
 """
@@ -18,31 +16,29 @@ from __future__ import annotations
 import re
 import subprocess
 from pathlib import Path
+from urllib.parse import unquote, urlsplit
 
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 
-#: 受检文档：仓库根的 evergreen md 与 `docs/` 下全部文档。
-#: 从文件系统枚举而非硬编码清单——硬编码时新增文档要靠人记得加进来，
-#: 而漏加的那份恰恰是最没被检查过、最可能积累失效引用的一份。
-#: 根目录三份面向读者的文档一并纳入：README 是仓库第一入口，断链代价高于内部文档，
-#: 而它此前完全不受守护（实测曾链到不存在的 docs/architecture.md 而全绿）。
-ROOT_AUDITED_DOCS = [
-    "design.md",
-    "README.md",
-    "README.zh-CN.md",
-    "SETUP.md",
-    # Agent 规则本身也引用大量代码路径；它是接手者的第一入口，断链代价与 README 同级。
-    # AGENTS.md 与 CLAUDE.md 文本一致（由 cmp 守护），只检一份即可。
-    "CLAUDE.md",
-    "CONTRIBUTING.md",
-    "SECURITY.md",
-]
-#: `docs/` 及其子目录（如 docs/handbook/）全部纳入——子目录文档同样会引用代码路径与同级文档。
-AUDITED_DOCS = [name for name in ROOT_AUDITED_DOCS if (ROOT / name).is_file()] + sorted(
-    str(path.relative_to(ROOT)) for path in (ROOT / "docs").rglob("*.md")
+# AGENTS.md mirrors CLAUDE.md. The link check also covers task-specific entry points.
+AUDITED_DOCS = sorted(
+    str(path.relative_to(ROOT))
+    for path in (*ROOT.glob("*.md"), *(ROOT / "docs").rglob("*.md"))
+    if path.name != "AGENTS.md"
 )
+LINK_DOCS = AUDITED_DOCS + sorted(
+    str(path.relative_to(ROOT))
+    for pattern in (
+        "frontend/README.md",
+        "backend/data/*/README.md",
+        "backend/tests/fixtures/local_e2e/*/README.md",
+        "plugins/**/*.md",
+    )
+    for path in ROOT.glob(pattern)
+)
+_INLINE_LINK = re.compile(r"\]\(\s*(?:<([^>\n]+)>|([^\s)]+))")
 
 #: 文档惯用的相对根：design.md 的 `lib/x.ts` 指 frontend/lib/x.ts，
 #: schema 文档的 `contract/models.py` 指 backend/src/sustainability_desk/contract/models.py。
@@ -67,22 +63,14 @@ CODE_PATHS = [
 #: 文档中出现、但代码里**本就不该存在**的标识符——每条必须写明理由。
 #: 只许收缩：要新增，先确认它真的属于以下三类之一，而不是又写错了一个名字。
 ABSENT_BY_DESIGN: dict[str, str] = {
-    "omitted_no_material": "已删除的省略语义，验收规程明确禁止回流（local-e2e-acceptance）",
-    # 明确记录为「已删除」的历史字段，其不存在正是文档要表达的事实
-    "GenerationPosture": "GenerationSpec 已删除该字段（schema 文档 §生成合同）",
-    "GenerationConstraints": "GenerationSpec 已删除该字段（同上）",
     # 明确记录为「Agent 没有这个工具」的能力边界
-    "list_files": "单文件 Agent 刻意不提供该工具（schema 文档 §File Agent v3 合同）",
-    # 明确标注为未实现预留
-    "sustainability_desk_ai": "design.md §5.6「AI 评审（预留）」，MVP 未实现",
+    "list_files": "单文件 Agent 的工具边界（context-engineering.md §4.1）",
 }
 
 #: 文档中出现、但**刻意已删除**的路径——文档正是要记录「它已不存在」这件事。
 #: 与 ABSENT_BY_DESIGN 同理，只许收缩。
 DELETED_BY_DESIGN: dict[str, str] = {
-    "Reference/design_system/": "已删除；design.md §9 记录「不再维护独立可视化样例稿」",
-    # 它不存在正是文档要陈述的事实：密钥只经环境变量注入，.env 被 gitignore，绝不入库。
-    "backend/.env": "SECURITY.md 陈述该文件被 git 忽略、不得入库；存在才是问题",
+    "backend/.env": "SETUP.md documents this optional, git-ignored configuration file",
 }
 
 #: 形如 `financial/dual`、`succeeded/failed` 的并列枚举会被路径正则误捕，非真实路径。
@@ -122,6 +110,19 @@ def _identifier_exists(token: str) -> bool:
         cwd=ROOT, capture_output=True, text=True,
     )
     return result.returncode == 0 and bool(result.stdout.strip())
+
+
+@pytest.mark.parametrize("doc_relative_path", LINK_DOCS)
+def test_markdown_links_exist(doc_relative_path: str) -> None:
+    """Resolve relative Markdown links from the document that readers open."""
+    document = ROOT / doc_relative_path
+    missing = set()
+    for bracketed, plain in _INLINE_LINK.findall(document.read_text(encoding="utf-8")):
+        target = urlsplit(bracketed or plain)
+        if not target.scheme and not target.netloc and target.path:
+            if not (document.parent / unquote(target.path)).exists():
+                missing.add(bracketed or plain)
+    assert not missing, f"{doc_relative_path} links to missing files: {sorted(missing)}"
 
 
 @pytest.mark.parametrize("doc_relative_path", AUDITED_DOCS)

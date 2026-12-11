@@ -4,37 +4,49 @@
 
 [简体中文](./SETUP.zh-CN.md)
 
-Install Node.js 22 and [uv](https://docs.astral.sh/uv/). uv installs Python 3.12 for the backend. The workbench needs SQLite 3.38 or later, as reported by the Python runtime.
+## Install and start
+
+Install Git, Make, Node.js 22 or later, and [uv](https://docs.astral.sh/uv/). The backend uses Python 3.12 or later with SQLite 3.38 or later. Clone the repository if needed.
+
+```bash
+git clone https://github.com/Dexter-Yao/sustainability-workbench.git
+cd sustainability-workbench
+```
+
+Install the locked dependencies, build the frontend and start the launcher from the repository root.
 
 ```bash
 make doctor
-uv sync --project backend
+uv sync --project backend --locked
 npm ci --prefix frontend
 make build-frontend
 make run
 ```
 
-The launcher starts the API, static frontend and worker on an available loopback port. It opens the browser with a single-use link. If the browser does not open, use the address printed by the launcher within two minutes. Refreshing the same tab keeps the session. After signing out, restarting the process, or opening a separate tab, use a new launcher link. To start without focusing a browser, run `make run ARGS="--no-open"`.
+The launcher opens a single-use link for the workbench. If your browser does not open, use the link printed in the terminal. Refresh the same tab to continue your session. For a fresh session, start the workbench again and use its new link. To start without opening a browser, run `make run ARGS="--no-open"`. See [local session checks](./docs/account-system.md#本机账户与会话) for link expiry and authorization.
 
-## Models and local files
+## Configure a model
 
-Copy `backend/.env.example` to `backend/.env` and fill in a model provider when you want to analyse evidence or generate text. You can set up a report and fill its fields before configuring a model.
+You can create a report and fill its inputs before configuring a model. For document processing and drafting, export provider variables or copy the [environment template](./backend/.env.example) to the ignored `backend/.env` file and set a provider there. Set `SUSTAINABILITY_DESK_DEFAULT_MODEL_ID` if you want a specific default model. Restart the launcher after changing its configuration. See [credential and data handling](./SECURITY.md#handling-of-credentials-and-company-data).
 
-The data directory defaults to `~/.local/share/sustainability-desk`. Set `SUSTAINABILITY_DESK_DATA_DIR` to an absolute path to choose a different workbench. Keep the database and these directories together when backing up a stopped workbench.
-If the data directory already contains an unsupported database, the launcher stops before writing to it. Choose a separate directory to start a new workbench.
+## Find and back up local data
+
+The data directory defaults to `~/.local/share/sustainability-desk`. Set `SUSTAINABILITY_DESK_DATA_DIR` to an absolute path to choose a different workbench. Stop the workbench before copying the entire data directory for a backup. Back up any separately configured trace directory with the same workbench.
+
+If the data directory contains an unsupported database, the launcher stops and preserves the original database. Choose a separate directory to start a new workbench.
 
 | Path within the data directory | Contents |
 | --- | --- |
 | `workbench.sqlite3` | Report state, evidence decisions, scheduled work, revisions and audit records |
 | `objects/` | Original uploads and archives of explicit Word exports |
 | `deliveries/` | Word deliveries, review documents and internal audit bundles |
-| `observability/` | Local model and stage traces |
+| `observability/` | Default location for model and stage traces |
 
-Restarting reopens the same account and reports. Work interrupted during a lease is available after that lease expires, provided the attempt budget remains.
+For failed or interrupted tasks, see [local troubleshooting](./docs/account-system.md#本机排障).
 
-## Verification and optional tools
+## Optional tools
 
-- `make verify` runs the Python and TypeScript tests, lint and the frontend build. Persistence tests create temporary SQLite files.
-- Use `uv sync --project backend --extra ocr` to process scanned PDFs.
-- LibreOffice can precompute Word table-of-contents page numbers. Without it, the reader resolves the page references on open.
-- Playwright browsers are only needed for browser acceptance. See [Frontend checks](./frontend/README.md).
+- Use `uv sync --project backend --locked --extra ocr` to process scanned PDFs.
+- LibreOffice can precompute Word table-of-contents page numbers. Otherwise, Word resolves page references when the reader opens the file.
+
+For development checks, see [Contributing](./CONTRIBUTING.md#before-you-submit).

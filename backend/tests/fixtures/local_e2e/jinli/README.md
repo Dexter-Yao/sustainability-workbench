@@ -1,34 +1,17 @@
-# 晉澧精密 · 合成企業 corpus（港交所知識包）
+# 晉澧精密 · 港交所合成案例
 
-面向港交所《環境、社會及管治報告守則》（《主板上市規則》附錄 C2）報告樣本與本機端到端演練的
-**全合成**企業資料。無真實主體、無真實企業數據，因此納入版本控制；真實企業資料一律不入庫。
+以虛構企業和繁體中文原件試用港交所報告。繁體與英文報告共享同一批資料，各自使用對應的輸入配方。
 
-- 結構與 `../shengyuan/` 同構：走**上傳文件**路徑（`primaryInputMode = materials`），層面引導問題只填
-  少量結構化判斷，其餘留空
-- 兩個知識包共用同一套事實：`jinli_report_inputs.zh-Hant.yaml` 綁定 `hkex_zh_hant@1`，
-  `jinli_report_inputs.en.yaml` 綁定 `hkex_en@1`（英文報告消費繁體資料，是港企實況而非缺陷）
-- 不走統一填報工作簿：結構化輸入由 `build_run_fixtures.py` 直接編成 inputWrites 與評分表
+## 在工作台試用
 
-## 目錄
+1. 按[安裝說明](../../../../../SETUP.zh-CN.md)選擇獨立資料目錄並設定模型。
+2. 建報時選港交所繁體或英文。依[繁體報告配方](./jinli_report_inputs.zh-Hant.yaml)或[英文報告配方](./jinli_report_inputs.en.yaml)填寫公司、報告期及適用的評分和指標。
+3. 上傳 [Word 原件](./materials_docx/)，依[資料清單](./jinli_materials.yaml)填寫文件說明。生成後閱讀正文、核對來源和匯出 Word。
 
-| 路徑 | 內容 |
-|---|---|
-| `materials/` | 語義資料源文（Markdown，繁體中文），版本控制的可讀真相 |
-| `materials_docx/` | 由源文轉出的 docx，**上傳用**（派生產物） |
-| `build_materials.py` | Markdown → docx（pandoc） |
-| `build_run_fixtures.py` | 生成實驗 CLI 的報告輸入 recipe 與資料 selection manifest（指紋與 sha256 現算） |
-| `jinli_report_inputs.zh-Hant.yaml` / `.en.yaml` | `sustainability_desk.local_e2e_report_input_fixture.v1` |
-| `jinli_materials.yaml` | `sustainability_desk.local_e2e_selection_manifest.v3` |
+在 Codex 試用繁體報告，請使用[報告面板指南](../../../../../plugins/codex/report-editor/README.md)。
 
-```bash
-cd backend
-uv run python tests/fixtures/local_e2e/jinli/build_materials.py
-uv run python tests/fixtures/local_e2e/jinli/build_run_fixtures.py
-cd .. && ./scripts/dev/local-acceptance-stack.sh up
-```
+## 維護與驗收
 
-起棧後開啟 <http://localhost:3000>：建報時選 `hkex_zh_hant@1`（英文樣本選 `hkex_en@1`，
-同一批繁體資料）→ 按本文事實基準填寫 → 上傳 `materials_docx/` 的資料 → 生成 → 匯出 Word。
-
-無頭校驗走 `tests/test_local_e2e_fixture_corpora.py`：它拿本語料跑通產品自身的輸入鏈路
-並渲染出 Word，不呼叫模型。
+- [材料源文](./materials/)保留合成事實。改動後用[資料轉換腳本](./build_materials.py)從 Markdown 重建 Word 原件。
+- [配方生成器](./build_run_fixtures.py)重算報告輸入和資料清單的指紋。修改派生檔後核對它們與資料源一致。
+- 無頭回歸見[專案驗證說明](../../../../../AGENTS.md#验证)。同一批原件會分別驗證繁體與英文知識包的輸入和 Word 渲染。

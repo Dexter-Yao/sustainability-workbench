@@ -2,28 +2,21 @@
 
 ## Reporting a vulnerability
 
-Email **dexter.yao23@gmail.com** with a description and reproduction steps. Please do not open
-a public issue for anything exploitable. Expect a first reply within a week; this is a personal
-project, not a staffed product.
+Email **dexter.yao23@gmail.com** privately with a description and reproduction steps using synthetic data. Expect a first reply within a week.
 
 ## What is in scope
 
-This is a single-user application intended to run on your own machine with a loopback listener and a private SQLite data directory. Relevant classes of issue:
+The standalone workbench is designed for a single user on a local IPv4 loopback address. Report vulnerabilities in the following boundaries privately.
 
 - Authentication or report-scope bypass that lets one account read or write another's data.
 - Leakage of user-supplied material into logs, traces, prompts or the exported document beyond
   what the report itself is meant to contain.
 - Anything that writes to the database or filesystem outside the paths the feature declares.
 
-## What is not
-
-- Public-network deployments. The standalone launcher binds only to IPv4 loopback.
-- Model output quality — wrong or invented report text is a correctness matter, not a security
-  one. Report it as a normal issue.
+Model output quality belongs in the [ordinary bug-report workflow](./CONTRIBUTING.md).
 
 ## Handling of credentials and company data
 
-Set model API keys through environment variables or the git-ignored `backend/.env`. The launcher
-issues a short-lived browser grant for the local account. Keep API keys, launch links, and real
-company materials out of the repository. The corpora under `backend/tests/fixtures/` are synthetic.
-The gitleaks configuration (`.gitleaks.toml`) identifies permitted ESG metric identifiers.
+The workbench stores original documents, report state, Word files, and detailed model traces on the computer running it. When you configure a remote model, task input can include text from those documents and user-entered facts sent to the configured provider. Model traces may contain the full input and output for a task.
+
+Keep API keys, launch links, company materials, and private traces out of the repository. See [model setup and local storage](./SETUP.md#configure-a-model) and the [local session contract](./docs/account-system.md#本机账户与会话).

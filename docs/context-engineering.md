@@ -5,7 +5,7 @@
 
 ## 1. 定位
 
-上下文工程是 本产品 Harness 中把业务事实交付给模型的边界层。它连接 `Report / Section / Block`、用户资料、Prompt Profile、模型调用、解析、守卫、运行观测与评估，但不拥有这些事实。
+修改生成任务、证据、Prompt 或守卫时，从这里查模型可见边界。调查某次运行时，先[定位模型与阶段轨迹](./account-system.md#本机排障)。
 
 ```text
 权威事实与配置
@@ -20,13 +20,13 @@
   → 完整 AI 调用轨迹 + typed eval / 人工反馈
 ```
 
-数据契约以 `docs/schema-contract.md` 为准；议题边界以 `docs/topic-construction-guide.md` 为准。
+[数据契约](./schema-contract.md) · [议题构建](./topic-construction-guide.md)
 
 ## 2. 设计原则
 
 1. **模型只看到完成当前任务所需的事实。** 原始应用状态不能直接进入 prompt。
 2. **先解析，再投影。** 用户答案、定量指标、报告主体和准则要求先进入领域结构，再转换为任务专用 `ModelContext`。
-3. **一项事实只有一个权威所有者。** 结构与块级生成配置在 `topic_sections`，填写项在 `topic_intake`，准则要求在 `standard_disclosure_requirements`，跨议题角色与表达规则在命名明确的 Prompt Profile。
+3. **从权威来源装配。** 结构与内容配置从[数据契约的归属表](./schema-contract.md#ssot-路径)取得，Prompt Profile 负责跨议题角色和表达规则。
 4. **不同生成形态独立装配。** 公司摘要派生、段落、普通表定行与补行、固定目录表和自适应目录表可共享底层事实，不共享一份万能 prompt。
 5. **确定性规则留在代码。** 显隐、必填、表格列、指标展示、输出解析和高确定性禁线不交给模型判断。
 6. **System 承载任务与约束，User 承载经转义的用户资料及任务专用行种子。** XML 标签只由系统生成，用户文本不得伪造结构或指令。
@@ -43,13 +43,13 @@
 | 报告结构、块任务、显隐、长度、输入白名单 | `backend/data/knowledge_packages/*/topic_sections/*.yaml` 的 `Block` / `GenerationSpec` | 当前块任务、篇幅、必要边界 |
 | 用户填写项 | `backend/data/knowledge_packages/*/topic_intake/*.yaml` 与 `Report.intakeItems` | 题目、用户答案和补充说明 |
 | 轻量版写作颗粒度 | `GenerationSpec.simplifiedWritingGuidance` | 仅轻量版 System |
-| 准则披露要求 | `GenerationSpec.standardDisclosureRequirementKeys` → `standard_disclosure_requirements` | **当前不注入**（`build_model_context()` 恒为空元组）；渲染段与加载器投影已就绪，接通属待办，见 §5.5 |
+| 准则披露要求 | `GenerationSpec.standardDisclosureRequirementKeys` → `standard_disclosure_requirements` | 见 [Prompt Profile 与报告版本](#55-prompt-profile-与报告版本) |
 | 报告主体 | `Report.fields` | 公司简称、年份、行业、主营业务概述等白名单短事实 |
 | 定量指标 | 指标目录 + `Report.meta.quantitativeMetrics` | 指标名称、单位、必要维度与已填写值 |
 | 资料搜集与清洗 | `MaterialWorkspace`、目标题定义与局部证据 | 仅当前资料任务所需的文件状态、证据片段、缺口、提案与确认 |
 | 跨块结论 | `GenerationSpec.producesConclusion`（产出方唯一，编译期校验） | 仅结论正文本身，经 `<iro_context>` 以业务名称呈现 |
 | 议题内已披露正文 | 报告 Section 树的支柱归属 + 在先支柱已 ready 的段落正文 | 仅支柱名与正文，经 `<prior_disclosure>` 呈现；不含 blockId 与生成状态 |
-| Prompt Profile（每知识包一份） | `backend/data/knowledge_packages/<package_id>/prompt_profile.yaml`（`sse_zh_hans`、`hkex_zh_hant`、`hkex_en`、`gri_en` 各一份） | 角色、公开报告正文体裁、表达指导、输出格式与全部代码渲染标签（含 `selected_lead`/`supplement_lead` 等答案投影词） |
+| Prompt Profile | 包内 `prompt_profile.yaml` 与[类型及加载规则](../backend/src/sustainability_desk/llm/prompt_profiles.py) | 角色、公开报告正文体裁、表达指导、输出格式和渲染标签 |
 | 输出语言 | `package.yaml` 的 `language` → `ModelContext.output_language`；确定性指令表与长度单位在 `backend/src/sustainability_desk/contract/language.py` | System 首段 `<output_language>`；篇幅按字（中文）或词（英文）计 |
 | 非实质答案 | `contract/language.py` 的 `NON_SUBSTANTIVE_ANSWERS`（按语言） | 「不确定／暂无／Not sure」类选项不投影为公司事实，只影响证据姿态 |
 
@@ -108,7 +108,7 @@ right-altitude 指令只说明目标、来源边界和完成标准，不规定�
 Provider File API 解析。`read_file` 每次返回完整 Markdown 产物，不提供“前若干字”、分段窗口或
 任意 OS 路径；XLSX 每个产物是一张完整工作表，保留合并单元格、公式、单位和脚注。
 
-File Agent 的报告背景是完整报告定义的全部 Mapping scope 标题（前置报告区域与 22 个议题），由既有
+File Agent 的报告背景是完整报告定义的 Mapping scope 标题（前置报告区域与议题），由既有
 `topic_registry.yaml` 派生，不另建平行 target catalog；`EffectiveReportScope` 只决定其中哪些 scope
 标为「本次报告覆盖」（`withinReportScope`），并在任务数据里明示覆盖范围。目录不随报告范围或重要性评估
 收窄：只对本次报告未覆盖范围有价值的文件仍判 `relevant`，其材料如实归入真实适用 scope，保留在
@@ -137,23 +137,12 @@ FileDossier 对指标管理方法、口径或数据质量机制的增量价值�
 经校验 Proposal 成为 `BlockMaterialDecision`，但不改变 File Agent 拥有的材料内容。用户表单保持独立
 owner；Block 上下文同时读取结构化输入与被选择的材料内容。轻量版可自动采用材料，AttentionItem 不阻断生成。
 
-正文 `ModelContext` 只投影当前 Block 真正需要的事实内容、来源标签、控制值、写作规则和 absence 分支。
-完整 Dossier、原文件、对象路径、Prompt 版本治理字段、工具轨迹、成本、debug 和用户不应看到的 audit
-信息均留在模型上下文之外。缺少企业事实的轻量版 paragraph 使用 `context_only`，不得从 block type
-推导统一省略；确定性显隐为假、无数据表格或缺值可选句才可形成显式 omitted disposition。
-
 File Agent 按文件有界并发，Mapping Agent 按适用章节有界并发，Block Agent 按适用 Block fan-out；所有
 真实 HTTP 调用与重试共用一个全局信号量和预算计数器。Agent 之间不直接共享聊天历史，只通过持久化、
 指纹绑定的 FileDossier、MaterialSetSnapshot、FileMaterial 和 BlockMaterialDecision 衔接。任务以租约、幂等键和输入指纹恢复，
 不能把未完成 trace 或单个成功输出冒充完整覆盖。
 
-一份追加式 Run/Event ledger 派生用户进度、普通 Word、审阅版 Word 和内部审计包。审阅版是从
-`CustomerCommentaryPackage` 渲染到与普通 Word 同一 `DocumentRenderPlan` anchor 的真实 Word comment：封面总体说明锚定报告主体名称，正文只解释
-该可见内容的文件级资料依据、已采用范围或审慎呈现原因，不包含待确认、建议操作、System Prompt、
-内部路径、成本、私有工具策略或 debug。用户投影必须由独立白名单合同生成，不能通过“内部包删字段”得到。
-内部审计包保存冻结领域对象、收据、确定性 Word 导出凭证与原始 trace 的稳定引用，并随受限 ZIP 交付可严格
-解析的 JSONL 快照；ledger / observability 仍是实际模型上下文、Prompt、工具调用、重试与成本的唯一 owner。
-两种投影都不记录、推断或展示模型思维过程。
+[Word 及内部审计包](./schema-contract.md#word-交付与版本)读取冻结的产物投影。实际消息、工具调用和重试从[观测轨迹](#7-ai-观测评估与反馈)核对。
 
 运行时 Harness 只验证结构、文件版本、只读路径、至少一次真实读取、调用记录和收据，不再调用第二个
 模型 Judge，也不以 locator 或逐句事实校验触发整份 Dossier 重写。语义质量通过代表性真实文件生成的
@@ -196,6 +185,10 @@ File Agent 按文件有界并发，Mapping Agent 按适用章节有界并发，B
 
 ### 5.3 定量指标
 
+已由块合同选中的指标使用[指标证据投影](../backend/src/sustainability_desk/llm/prompts.py)。
+常规指标证据含分类路径、指标名称、单位，以及已提供的值、备注和核算标准。工作表名、内部指标 key、
+收资部门、源备注、无值原因和原始元数据留在收资侧。缺值时不输出填写值，也不能推导为零或未开展。
+
 `MetricNarrativePolicy` 只进入 `financial/dual` 且全部相关指标无值的动态指标 H4。它是产品授权，不是从缺值推导的企业事实：允许表述正在着手建立指标管理体系，以及推进统计、收集、校验、跟踪和后续披露；禁止写成体系已建立或成熟，也禁止监督改善、对比分析、实际成效、金额、频次、量化目标、专用系统、工具或项目。
 
 目录有映射时，只在 policy 中投影一次正式指标名称，不附单位、分类路径或逐项边界；完整指标 Evidence 仍进入 trace。目录为空时，模型按议题、行业与企业基本语境提出简单、通用的指标名称。正文软区间为 60–160 字，优先两句组织；句式示例只校准信息顺序与承诺强度，不是固定模板，也不增加句数 Guardrail。多个候选覆盖相同信息层级，只在自然措辞上变化。
@@ -214,13 +207,13 @@ H4 标题不是第二个生成步骤。声明 `Section.titleGeneration` 的直�
 
 ### 5.5 Prompt Profile 与报告版本
 
-- Prompt Profile 每知识包一份，`profile_id` 等于包 id（`sse_zh_hans`、`hkex_zh_hant`、`hkex_en`、`gri_en`），由报告的
-  `report_profile_id → knowledge_package` 解析，加载期校验 id 一致。守卫词面规则按报告语言取
+- 每个知识包提供自己的 Prompt Profile。从报告的
+  `report_profile_id → knowledge_package` 解析，加载期校验 Profile id 与包 id 一致。守卫词面规则按报告语言取
   `llm/guardrail_lexicon.py` 的词表实例；中文特有排版规则在英文词表中为 `None`。产品只有一条报告主链，
   Profile 不声明档位兼容轴，也没有生成入口兼容性硬闸；定量指标目录全量开放，不分披露详略档。
-- 生成仅在本块存在实质用户事实时读取 `simplifiedWritingGuidance`；准则披露要求
-  （`standardDisclosureRequirementKeys → standard_disclosure_requirements`）保留为数据资产与
-  加载期校验，但注入 prompt 属整体待办，生成上下文恒不注入。
+- 生成在本块存在实质用户事实时读取 `simplifiedWritingGuidance`。
+  逐条准则披露要求用于加载校验、覆盖判定与阶段观测。生产 `build_model_context()`
+  的 `standard_disclosure_requirements` 留空。
 - 新准则或新语言的报告以新增知识包承载（包内自带 Prompt Profile），不做 Profile 继承层，
   不开放客户端自由选择 Profile：建报只提交 `report_profile_id`，服务端据注册表解析到包。
 
@@ -243,11 +236,8 @@ H4 标题不是第二个生成步骤。声明 `Section.titleGeneration` 的直�
   `producesConclusion`（后者枚举仅 `topic_iro` 且编译期校验产出方唯一）。同一支柱内的块彼此无先后，
   仍全并发，故不互相参照——把尚未落定的内容当既成事实喂给模型比少一层参照更有害。
   上游块隐藏、失败或受控省略时下游照常生成，只是少一层参照。
-- `collectionPriority` 只控制采集提示；阶段化硬义务只由 authoring owner 的 `required` / `requiredBefore`
-  元数据经 `CompiledInputObligation` 投影，选项与选项组仍在输入边界确定性校验。absence 行为只由
-  `ReportProfile` 与显式生成合同决定，不得从 `blockType` 推导；轻量版 paragraph 缺企业事实默认
-  `context_only`，只有显隐为假、无数据表格或缺值确定性可选句可以显式省略。缺失策略不能绕过准备
-  投影确认的企业注册名称、行业门类和报告期等最低身份信息。
+- [编译输入义务](./schema-contract.md#compiledinputobligation)控制各阶段必填。`collectionPriority` 只控制采集提示。
+  准备投影先检查最低身份信息。块级[缺事实行为](./schema-contract.md#block)再决定确定性渲染、方向性生成或证据门控省略。
 - 独立生成单元通过 `llm/concurrency.py` 并发执行，由全局信号量限流并保持失败隔离。
 - 段落、表格行和目录整表均使用 Pydantic AI 结构化输出，不从自由文本猜业务结构。
 - L1 guardrail 处理泄漏、整段占位输出、无依据数字或正式名称、高确定性敏感表达和无实质输入时的段落上限。它只读取当前 `GenerationEvidence` 与合法报告主体字段，不扫描全 Report 寻找旁路支持。占位断言只匹配完整输出形态，不把正常正文中的单个词当作禁词。最多尝试三次，耗尽后阻断该块。
